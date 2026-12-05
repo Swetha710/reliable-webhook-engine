@@ -1,0 +1,64 @@
+name: reliable-webhook-engine
+
+x-backend-environment: &backend-environment
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:-webhook_dev}@postgres:5432/${POSTGRES_DB:-webhook}
+  REDIS_URL: redis://redis:6379/0
+  HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-2}
+
+x-backend-dependencies: &backend-dependencies
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webhook}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-webhook_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-webhook}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+
+  api:
+    build:
+      context: ./backend
+      target: runtime
+    environment: *backend-environment
+    depends_on: *backend-dependencies
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  integration:
+    profiles: ["test"]
+    build:
+      context: ./backend
+      target: test
+    environment: *backend-environment
+    depends_on: *backend-dependencies
+
+volumes:
+  postgres-data:
+  redis-data:

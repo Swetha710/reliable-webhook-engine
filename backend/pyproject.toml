@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reliable-webhook-engine"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "asyncpg==0.30.0",
+    "fastapi==0.115.12",
+    "pydantic-settings==2.9.1",
+    "redis==6.2.0",
+    "sqlalchemy[asyncio]==2.0.41",
+    "uvicorn==0.34.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.28.1",
+    "pytest==8.4.0",
+    "pytest-asyncio==1.0.0",
+    "ruff==0.11.13",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: requires live PostgreSQL and Redis"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
