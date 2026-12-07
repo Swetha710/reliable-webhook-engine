@@ -4,6 +4,9 @@ WORKDIR /app
 RUN useradd --no-create-home --uid 10001 webhook
 COPY pyproject.toml .
 COPY app ./app
+COPY alembic.ini .
+COPY migrations ./migrations
+
 
 FROM base AS test
 RUN pip install --no-cache-dir '.[dev]'
