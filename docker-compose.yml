@@ -3,13 +3,10 @@ name: reliable-webhook-engine
 x-backend-environment: &backend-environment
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:-webhook_dev}@postgres:5432/${POSTGRES_DB:-webhook}
   REDIS_URL: redis://redis:6379/0
+  ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DEVELOPMENT_ENDPOINT_HOSTS: '${DEVELOPMENT_ENDPOINT_HOSTS:-[]}'
   HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-2}
-
-x-backend-dependencies: &backend-dependencies
-  postgres:
-    condition: service_healthy
-  redis:
-    condition: service_healthy
 
 services:
   postgres:
@@ -21,7 +18,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 3s
       timeout: 2s
       retries: 15
@@ -37,27 +34,59 @@ services:
       timeout: 2s
       retries: 15
 
+  migrate:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build:
       context: ./backend
       target: runtime
     environment: *backend-environment
-    depends_on: *backend-dependencies
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready/ingestion', timeout=2).close()"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  test-postgres:
+    profiles: ["test"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: webhook_test
+      POSTGRES_PASSWORD: webhook_test
+      POSTGRES_DB: webhook_test
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "webhook_test", "-d", "webhook_test"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+    tmpfs: ["/var/lib/postgresql/data"]
 
   integration:
     profiles: ["test"]
     build:
       context: ./backend
       target: test
-    environment: *backend-environment
-    depends_on: *backend-dependencies
+    environment:
+      <<: *backend-environment
+      DATABASE_URL: postgresql+asyncpg://webhook_test:webhook_test@test-postgres:5432/webhook_test
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   postgres-data:

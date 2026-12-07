@@ -2,18 +2,16 @@ import asyncio
 import os
 
 from alembic import context
+from app.models import Base
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-
-from app.models import Base
 
 
 def migrate(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=Base.metadata,
-        version_table_schema=context.config.attributes.get("version_table_schema"),
     )
     with context.begin_transaction():
         context.run_migrations()

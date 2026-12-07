@@ -1,4 +1,4 @@
-name: Foundation checks
+name: Backend checks
 
 on:
   push:
@@ -19,13 +19,13 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - run: make install lint test
-      - run: docker compose config --quiet
+      - run: docker compose --profile test config --quiet
       - run: make integration
       - name: Smoke test the running API
         run: |
           make up
           curl --fail --silent --show-error http://127.0.0.1:8000/health
-          curl --fail --silent --show-error http://127.0.0.1:8000/ready
+          curl --fail --silent --show-error http://127.0.0.1:8000/ready/ingestion
       - name: Stop Compose services
         if: always()
         run: make down

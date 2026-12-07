@@ -3,12 +3,11 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from app.config import Settings
+from app.main import create_app
 from httpx import ASGITransport, AsyncClient
 from redis.exceptions import ConnectionError
 from sqlalchemy.exc import OperationalError
-
-from app.config import Settings
-from app.main import create_app
 
 
 @pytest_asyncio.fixture
