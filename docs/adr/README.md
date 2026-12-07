@@ -8,3 +8,4 @@ These records document the foundation and proposed choices for subsequent milest
 | [002 Redis Streams transport](002-transport.md) | Queue-specific primitives with a database repair path |
 | [003 At-least-once processing and asyncio workers](003-workers.md) | Recoverability with bounded shared resources |
 | [004 Distributed traffic control](004-traffic-control.md) | Worker-independent enforcement of endpoint traffic policy |
+| [005 PostgreSQL idempotency and ingestion transactions](005-ingestion-idempotency.md) | JSONB, tenant-scoped uniqueness and the ingestion service's transaction boundary |

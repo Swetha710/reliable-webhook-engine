@@ -1,58 +1,85 @@
 # Reliable Webhook Engine
 
-An open-source portfolio project for delivering business events to external HTTP endpoints despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. A simulated payment workflow will exercise it without real financial services or credentials.
+An open-source project for accepting business events and eventually delivering them to external HTTP endpoints despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. The current demo uses simulated payment events and requires no financial services.
 
-**Milestone 1** supplies a FastAPI service, asynchronous PostgreSQL and Redis clients, liveness and readiness probes, local Compose infrastructure, automated tests, and a CI workflow. The [architecture proposal](docs/architecture.md) describes the intended delivery engine. The [implementation roadmap](docs/implementation-roadmap.md) tracks implemented and planned work.
+**Milestone 2 implements durable ingestion.** The API registers producers, issues credentials, manages endpoints and subscriptions, and commits an event, matching delivery jobs and initial outbox rows together. Jobs and outbox rows remain pending until a later milestone supplies the relay and workers. See the [architecture](docs/architecture.md) and [implementation roadmap](docs/implementation-roadmap.md).
 
 ```mermaid
 flowchart LR
-  Client -->|Health and readiness| API[FastAPI]
-  API -->|SELECT 1| PG[(PostgreSQL)]
-  API -->|PING| Redis[(Redis)]
+  P[Producer] -->|Authenticated event and idempotency key| A[FastAPI]
+  A -->|One transaction| DB[(PostgreSQL)]
+  DB --> E[Immutable event]
+  DB --> D[Pending deliveries]
+  DB --> O[Pending outbox rows]
 ```
 
 ## Run locally
 
-Use Docker with the Compose v2 plugin and GNU Make. The defaults use development credentials and bind only the API to a host loopback port. PostgreSQL and Redis are reachable inside the Compose network.
+Use Docker with Compose v2, GNU Make, and OpenSSL. The local API binds to loopback. PostgreSQL and Redis stay on the Compose network.
 
 ```sh
-cp .env.example .env
+cp .env.example .env  # First run only
+export ADMIN_API_KEY="$(openssl rand -hex 32)"
 make up
 curl -fsS http://127.0.0.1:8000/health
-curl -fsS http://127.0.0.1:8000/ready
+curl -fsS http://127.0.0.1:8000/ready/ingestion
 ```
 
-Open [FastAPI's interactive documentation](http://127.0.0.1:8000/docs). Run `make down` to stop the stack while keeping the named volumes.
+Keep the same `ADMIN_API_KEY` in your shell for the examples. For a stable value across shells, set it in the untracked `.env` and export the same value when running client commands. The one-shot `migrate` service runs `alembic upgrade head` before the API starts. Run `make migrate` to apply migrations separately, or use `cd backend && alembic upgrade head` with `DATABASE_URL` set for a standalone instance. Run `make down` to stop services and preserve the named volumes.
 
-| Endpoint | Behavior |
+| Probe | Behavior |
 | --- | --- |
-| `GET /health` | Returns 200 with `{"status":"ok"}` when the API process answers. |
-| `GET /ready` | Checks PostgreSQL with `SELECT 1` and Redis with `PING` in parallel. Returns 200 when both respond and 503 otherwise. The body includes `ready`, `postgres`, and `redis` booleans. |
+| `GET /health` | Liveness, independent of both dependencies. |
+| `GET /ready/ingestion` | Verifies PostgreSQL can query the events table. This is the Compose API health check. |
+| `GET /ready` | Original infrastructure diagnostic. Reports PostgreSQL and Redis separately and returns 503 if either is down. |
+
+## Configure and publish an event
+
+The admin bearer key can manage producers and issue or revoke credentials. With `ADMIN_API_KEY` unset, administrative routes deny access. A producer API key can access resources owned by that producer. Credential creation is the only response containing the plaintext key. The examples use `jq` to extract values. The demo below provides the same flow without `jq`.
+
+```sh
+BASE=http://127.0.0.1:8000/api/v1
+PRODUCER_ID=$(curl -fsS "$BASE/producers" \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"PayFlow"}' | jq -r .id)
+PRODUCER_KEY=$(curl -fsS "$BASE/producers/$PRODUCER_ID/credentials" \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H 'Content-Type: application/json' \
+  -d '{}' | jq -r .api_key)
+ENDPOINT_ID=$(curl -fsS "$BASE/endpoints" \
+  -H "Authorization: Bearer $PRODUCER_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"ShopKart","url":"https://shopkart.example/webhook"}' | jq -r .id)
+curl -fsS "$BASE/endpoints/$ENDPOINT_ID/subscriptions" \
+  -H "Authorization: Bearer $PRODUCER_KEY" -H 'Content-Type: application/json' \
+  -d '{"event_type":"payment.succeeded"}'
+curl -fsS "$BASE/events" \
+  -H "Authorization: Bearer $PRODUCER_KEY" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: payment-PAY001-succeeded' \
+  -d '{"event_type":"payment.succeeded","data":{"payment_id":"PAY001","amount":2000}}'
+```
+
+HTTP 202 confirms PostgreSQL committed the event and its initial delivery work. An event with zero matches is still accepted. Subscriptions match the exact, case-sensitive event type at acceptance. Adding a subscription later does not backfill earlier events. Reuse the same key and same request after a timeout or uncertain commit. The API returns the original acceptance for an equivalent request and returns 409 if the event type or canonical data differs. See the [testing guide](docs/testing.md) for demo and outage procedures.
 
 ## Configuration
 
-Compose reads the optional `.env` file. A standalone API process reads its environment directly.
-
 | Variable | Use |
 | --- | --- |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Compose database settings. When interpolated into the Compose DSN, use URI-safe characters. Use a separately encoded DSN for credentials containing URL delimiters. |
+| `ADMIN_API_KEY` | A high-entropy bootstrap bearer token, minimum 32 characters. Unset disables admin access. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Compose database settings. Use URI-safe values for Compose DSN interpolation. |
 | `API_PORT` | Loopback host port, default `8000`. |
-| `DATABASE_URL` | Required for a standalone API. Use a single-host `postgresql+asyncpg://` DSN. Compose provides this automatically. |
-| `REDIS_URL` | Required for a standalone API. Compose provides `redis://redis:6379/0`. |
-| `HEALTH_TIMEOUT_SECONDS` | Timeout per dependency probe, default 2 seconds. Must be greater than 0 and at most 10. |
+| `DATABASE_URL`, `REDIS_URL` | Required for a standalone API. Use a single-host `postgresql+asyncpg://` DSN. Compose supplies both. |
+| `HEALTH_TIMEOUT_SECONDS` | Timeout per dependency probe, default 2 seconds. |
+| `ENVIRONMENT`, `DEVELOPMENT_ENDPOINT_HOSTS` | Local endpoint exceptions require `development` or `test` and an exact JSON list such as `["shopkart","localhost"]`. Default is an empty list. |
 
-## Verify and explore
+The registration check rejects unsupported schemes, URL credentials, fragments and unsafe IP literals by default. It performs no outbound requests or DNS resolution. Before enabling external delivery, the worker will need DNS and destination validation through connection establishment, redirect controls, HMAC signing and protected signing-secret provisioning. Administrative access uses one bootstrap token. There is no per-administrator audit or ingress quota yet. Use TLS and request limits at the ingress for any deployment beyond local development.
+
+## Verify
 
 ```sh
-make install lint test   # Requires Python 3.12 on the host
-docker compose config --quiet
-make integration        # Runs the integration test against live containers
+make install lint test   # Python 3.12
+make integration         # Real PostgreSQL and Redis in Compose
+python3.12 scripts/demo_milestone_2.py
 ```
 
-With the stack running, stop Redis using `docker compose stop redis`. The liveness endpoint should still return 200 and readiness should return 503 with `redis: false`. Restart Redis with `docker compose start redis` and poll readiness until it returns 200. Repeat for PostgreSQL to see the independent dependency check.
-
-FastAPI supplies routing and OpenAPI. Pydantic validates configuration. SQLAlchemy with asyncpg manages PostgreSQL connections, and redis-py provides the asynchronous Redis client. Compose runs the local dependencies. Ruff, pytest and GitHub Actions provide verification. Alembic, HTTP delivery, React and Playwright are scheduled on the roadmap.
-
-The planned delivery lifecycle is durable acceptance, outbox publication, leased delivery, and success or a durable retry or dead-letter decision. Only the infrastructure and probes are available in this milestone. The local stack uses demo credentials, has no application authentication yet, and is for local development. No throughput or latency benchmarks have been collected. See the [decision records](docs/adr/README.md) for the design trade-offs.
+Open [interactive OpenAPI](http://127.0.0.1:8000/docs) for all request models and filters. See the [database design](docs/database-design.md), [failure scenarios](docs/failure-scenarios.md), and [learning guide](docs/learning-guide.md). No performance benchmarks have been run.
 
 Released under the [MIT License](LICENSE).
