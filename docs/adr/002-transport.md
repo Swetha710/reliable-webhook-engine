@@ -1,6 +1,6 @@
 # 002 Redis Streams transport
 
-**Status** Redis configured. Stream adapter proposed.
+**Status** Redis Streams adapter and database-driven notification recovery implemented.
 
 Use Redis Streams consumer groups for distributed work assignment, pending-entry inspection and abandoned-message reclaim. Publish identifiers and keep delivery decisions in the database. Database reconciliation repairs missing notifications after data loss or stream trimming.
 

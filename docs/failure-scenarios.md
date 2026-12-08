@@ -41,4 +41,17 @@ sequenceDiagram
   Note over R: No broker call on the ingestion path
 ```
 
-`/ready/ingestion` remains 200 with PostgreSQL available and the schema applied. `/ready` reports Redis unavailable and returns 503. Pending outbox rows stay in PostgreSQL. The relay will publish them in a later milestone. See the [repeatable outage procedure](testing.md).
+`/ready/ingestion` remains 200 with PostgreSQL available and the schema applied. `/ready` reports Redis unavailable and returns 503. Pending outbox rows stay in PostgreSQL. The relay reschedules failed publications and resumes when Redis recovers. See the [repeatable outage procedure](testing.md).
+
+## Background process failures
+
+| Interruption | Durable result and recovery |
+| --- | --- |
+| Relay stops after claim or XADD | The publication lease expires. A replacement relay can publish again. Duplicate entries still refer to one job. |
+| Worker stops before the attempt transaction | The job lease expires. A replacement worker can start the first attempt. |
+| Worker stops during HTTP or before finalization | The open attempt becomes `UNKNOWN` on reclaim. Another send may occur within the attempt budget. |
+| Worker stops after finalization | A pending notification can be reclaimed and acknowledged from the terminal job state. |
+| PostgreSQL finalization fails | The worker leaves the entry pending and the job recoverable after lease expiry. |
+| Redis loses the stream | The group can be initialized again. The reconciler adds a generation for eligible PostgreSQL jobs whose previous notification is missing. |
+
+[Full delivery and acknowledgment semantics](delivery.md)

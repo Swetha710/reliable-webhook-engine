@@ -38,6 +38,8 @@ The unique constraint enforces at most one initial outbox row per delivery. The 
 | Attempt delivery and attempt number | Ordered history for one delivery. |
 | Partial outbox due-time and expired-lease indexes | Future relay selects due pending work and reclaims expired processing claims. |
 
-The snapshot at acceptance fixes the selected endpoint IDs. A later URL or policy update changes the endpoint's current configuration while leaving existing jobs attached to the same ID. Endpoint deactivation excludes future jobs while preserving pending rows. Before the relay and workers are enabled, define a durable policy for already pending work targeting disabled or changed endpoints. Existing jobs currently remain pending regardless of endpoint edits.
+Revision `0002` adds the immutable-API routing snapshot `delivery_jobs.destination_url`, bounded scan timestamp `next_recovery_at`, `delivery_attempts.claim_token`, and `outbox.stream_entry_id`. A partial index on the scan timestamp and ID selects only pending and processing jobs for reconciliation. Existing destination snapshots stay null because revision `0001` did not preserve the historical URL.
 
-[SQLAlchemy model definitions](../backend/app/models.py) · [Alembic revision 0001](../backend/migrations/versions/0001_durable_event_ingestion_schema.py)
+Endpoint deactivation excludes future jobs and blocks new dispatches to existing jobs while disabled. URL changes cause a mismatch with older snapshots. The next worker to handle these jobs records a terminal disposition without an HTTP attempt. The dispatch decision is ordered against endpoint edits inside the attempt-start transaction. Already-authorized HTTP requests may finish. [Delivery policy](delivery.md)
+
+[SQLAlchemy model definitions](../backend/app/models.py) · [Revision 0001](../backend/migrations/versions/0001_durable_event_ingestion_schema.py) · [Revision 0002](../backend/migrations/versions/0002_delivery_dispatch.py)

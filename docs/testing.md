@@ -44,3 +44,19 @@ docker compose exec postgres psql -U webhook -d webhook -c "
 ```
 
 Expect four generation-zero rows in the pending delivery and publication states for that producer. A restart of the API process preserves the accepted events and jobs. See [failure scenarios](failure-scenarios.md) for the transaction and retry semantics.
+
+## Milestone 3 delivery and recovery
+
+Run `make delivery-up` using an exported admin key, install the development tools with `make install`, and run `python3.12 scripts/demo_milestone_3.py`. It asserts one real HTTP 204 success and one HTTP 503 terminal failure through the API. It leaves the generated jobs and attempts available for inspection. View worker and relay readiness with `docker compose --profile delivery ps`.
+
+With the delivery profile running, stop Redis. Start the demo in one terminal while Redis is down. The script prints the accepted event before waiting for its deliveries. Use another terminal to verify the ingestion probe returns 200 and the infrastructure probe returns 503, then start Redis before the demo's 30-second deadline. Watch the same jobs reach terminal states through the API.
+
+```sh
+docker compose stop redis
+# Start the demo in a separate terminal while Redis is stopped.
+curl -fsS http://127.0.0.1:8000/ready/ingestion
+curl -sS -i http://127.0.0.1:8000/ready
+docker compose start redis
+```
+
+The live automated suite uses disposable PostgreSQL databases, test-specific Redis keys, and real ephemeral loopback HTTP listeners. It tests crash boundaries by stopping the operation at the relevant commit point and expiring the corresponding lease. It also deletes isolated Redis streams, injects a PostgreSQL completion failure, and checks duplicate suppression, stale ownership fencing, timeout, redirect, connection loss, destination edits and graceful worker drain. [Integration suite](../backend/tests/test_delivery_live.py)

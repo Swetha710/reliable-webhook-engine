@@ -19,3 +19,18 @@
 - What breaks if the uniqueness constraint covers delivery ID alone in the outbox?
 - How would you preserve tenant isolation if a new delivery-writing process bypassed the API?
 - What does HTTP 202 mean when PostgreSQL commits but the client's connection closes before it receives the response?
+
+## From ingestion to delivery
+
+| Concept | In plain language | Technical definition and implementation |
+| --- | --- | --- |
+| Lease and claim token | A process holds a time-limited reservation on a row. | Claims commit with expiry and a unique UUID. Final updates compare the current token and lease. [Relay](../backend/app/delivery/relay.py) · [Worker dispatch](../backend/app/delivery/dispatch.py) |
+| Consumer group | Redis remembers which messages workers have taken and still need to acknowledge. | `XREADGROUP` advances the group and adds entries to a pending list. `XAUTOCLAIM` transfers idle entries. [Stream adapter](../backend/app/delivery/streams.py) |
+| Bounded prefetch | A worker asks for more work when it has room. | Read count is the smaller of free task slots and batch size. The reusable HTTP client also bounds pooled connections. [Runtime](../backend/app/delivery/runtime.py) |
+| Durable attempt | There is a record before a request can leave the process. | The attempt number and claim token commit before HTTP. An expired unfinished attempt is closed as unknown. [Dispatch](../backend/app/delivery/dispatch.py) |
+| Reconciliation | Compare the delivery ledger to the queue and repair missing work. | Check the latest aged outbox generation against Redis then lock the job to enqueue a replacement. [Recovery](../backend/app/delivery/relay.py) |
+
+- Why can a worker receive a Redis reference before the relay has marked it published?
+- What is the difference between Redis pending ownership and PostgreSQL delivery ownership?
+- Which crash window creates two HTTP sends even with correct claim token checks?
+- How can a reconciliation pass distinguish an unread notification from a missing one?

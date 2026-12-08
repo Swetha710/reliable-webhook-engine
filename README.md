@@ -1,16 +1,18 @@
 # Reliable Webhook Engine
 
-An open-source project for accepting business events and eventually delivering them to external HTTP endpoints despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. The current demo uses simulated payment events and requires no financial services.
+An open-source project for accepting business events and delivering them asynchronously to configured receivers despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. The current demo uses simulated payment events and requires no financial services.
 
-**Milestone 2 implements durable ingestion.** The API registers producers, issues credentials, manages endpoints and subscriptions, and commits an event, matching delivery jobs and initial outbox rows together. Jobs and outbox rows remain pending until a later milestone supplies the relay and workers. See the [architecture](docs/architecture.md) and [implementation roadmap](docs/implementation-roadmap.md).
+**Milestone 3 adds asynchronous delivery to controlled loopback receivers.** The ingest API commits events, matching delivery jobs and outbox rows in PostgreSQL. An independent relay publishes references to Redis Streams, where independent workers claim delivery jobs, send HTTP requests and commit attempt history. [Architecture](docs/architecture.md) · [Roadmap](docs/implementation-roadmap.md)
 
 ```mermaid
 flowchart LR
-  P[Producer] -->|Authenticated event and idempotency key| A[FastAPI]
-  A -->|One transaction| DB[(PostgreSQL)]
-  DB --> E[Immutable event]
-  DB --> D[Pending deliveries]
-  DB --> O[Pending outbox rows]
+  P[Producer] -->|HTTP 202 after commit| A[FastAPI]
+  A -->|Event, jobs, outbox| DB[(PostgreSQL)]
+  DB -->|Lease outbox| R[Relay]
+  R -->|Publish references| S[(Redis Streams)]
+  S -->|Consumer group| W[Worker]
+  W -->|Record attempt and outcome| DB
+  W -->|HTTP POST| E[Allowlisted demo receiver]
 ```
 
 ## Run locally
@@ -70,7 +72,20 @@ HTTP 202 confirms PostgreSQL committed the event and its initial delivery work. 
 | `HEALTH_TIMEOUT_SECONDS` | Timeout per dependency probe, default 2 seconds. |
 | `ENVIRONMENT`, `DEVELOPMENT_ENDPOINT_HOSTS` | Local endpoint exceptions require `development` or `test` and an exact JSON list such as `["shopkart","localhost"]`. Default is an empty list. |
 
-The registration check rejects unsupported schemes, URL credentials, fragments and unsafe IP literals by default. It performs no outbound requests or DNS resolution. Before enabling external delivery, the worker will need DNS and destination validation through connection establishment, redirect controls, HMAC signing and protected signing-secret provisioning. Administrative access uses one bootstrap token. There is no per-administrator audit or ingress quota yet. Use TLS and request limits at the ingress for any deployment beyond local development.
+Registration validates URL structure. Actual dispatch requires explicit development or test mode, checks the stored snapshot and current endpoint, and uses an exact allowlist of literal loopback HTTP URLs. The worker disables redirects and environment proxies. External outbound delivery requires signing, protected secret storage and connection-time SSRF defenses.
+
+## Run the delivery demo
+
+Keep the same admin key used by the API and start the opt-in delivery profile. Compose launches the relay, worker and demo receiver as separate processes. The receiver and worker share a container network namespace so the receiver can bind only to loopback.
+
+```sh
+make delivery-up
+make install
+python3.12 scripts/demo_milestone_3.py
+docker compose --profile delivery ps
+```
+
+The script checks that the successful delivery has one durable HTTP 204 attempt and that the failing delivery has one durable HTTP 503 attempt in `DEAD_LETTER`. Milestone 3 terminates observed HTTP failures. Expired attempts with unknown outcomes can be reclaimed within the attempt budget. The full retry policy and manual replay are planned. [Delivery lifecycle, settings and limits](docs/delivery.md)
 
 ## Verify
 

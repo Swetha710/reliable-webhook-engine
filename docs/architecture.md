@@ -1,6 +1,6 @@
 # Architecture
 
-Milestone 2 implements the API-to-PostgreSQL path. The outbox relay, Redis Streams transport, scheduler, workers and dashboard in the platform diagram are planned.
+Milestone 3 runs the API-to-worker path through PostgreSQL and Redis Streams. The scheduler, dashboard, signing, and distributed limiter in the platform diagram describe later work. Current outbound HTTP is restricted to allowlisted loopback demo receivers.
 
 ```mermaid
 flowchart LR
@@ -67,13 +67,30 @@ flowchart LR
 
 The matching query runs at one Read Committed statement snapshot. Concurrent subscription or endpoint edits are reflected if they have committed before that statement starts. The winning event stores its original fan-out. A replay reads those same jobs without matching subscriptions again. See the [ER diagram and index rationale](database-design.md) and [concurrency and outage diagrams](failure-scenarios.md).
 
-## Planned publication, delivery, and recovery
+## Publication, delivery and recovery
 
-The relay claims a bounded batch with `FOR UPDATE SKIP LOCKED`, committing a lease and token before publishing. `XADD` sends a delivery reference. A separate token-guarded transaction marks publication complete. A failed or abandoned relay claim can be retried. A crash between publication and the completion commit can create duplicate notifications.
+```mermaid
+sequenceDiagram
+  participant D as PostgreSQL
+  participant R as Relay
+  participant Q as Redis Streams
+  participant W as HTTP worker
+  participant H as Demo receiver
+  R->>D: Claim outbox and commit token plus lease
+  R->>Q: XADD reference
+  R->>D: Persist stream ID with current token
+  W->>Q: XREADGROUP or XAUTOCLAIM
+  W->>D: Claim delivery and commit
+  W->>D: Validate destination and commit started attempt
+  W->>H: Send HTTP within deadline
+  H-->>W: HTTP status
+  W->>D: Commit final attempt plus delivery state
+  W->>Q: XACK
+```
 
-A queue adapter exposes publication, receipt, recovery and acknowledgment. Workers use `XREADGROUP` for new messages, `XPENDING` for pending-entry visibility, `XAUTOCLAIM` for abandoned messages, and `XACK` after PostgreSQL records a durable outcome or recovery path. Workers obtain database leases before HTTP and use claim tokens to fence stale results. Bounded worker concurrency and prefetch protect resources. Plan endpoint-aware dispatch and bounded request deadlines so a slow destination has limited impact on others.
+Redis may hand an entry to a worker immediately after XADD, while the relay is still recording publication in PostgreSQL. A worker verifies the referenced outbox row and claims the logical delivery in PostgreSQL. Row locks are held only in short database transactions. HTTP and Redis calls happen outside those transactions.
 
-Before a send, durably record an attempt as started. A process crash can leave its outcome unknown. Once the lease expires, recovery closes the unfinished attempt as unknown and applies the retry budget. The durability boundary is PostgreSQL. The scheduler makes due jobs publishable and the reconciler recreates missing notifications by checking authoritative state, including after Redis loses previously published messages. Bound scans and avoid notification floods with a repair interval and transactional deduplication of active outbox entries.
+The relay reclaims expired publication leases. Workers reclaim idle Redis pending entries, then acquire PostgreSQL ownership before sending. A separate reconciliation pass in the relay probes aged publications for eligible jobs and generates a replacement when the broker's original entry has no effective processing path. See [delivery semantics](delivery.md) and [failure scenarios](failure-scenarios.md).
 
 ## Planned retry, outbound security, and traffic control
 
