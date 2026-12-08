@@ -1,68 +1,28 @@
 import asyncio
-import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from alembic import command
-from alembic.config import Config
 from app.config import Settings
 from app.ingestion import IdempotencyConflict, accept_event
 from app.main import create_app
 from app.models import Attempt, Credential, Delivery, Event, Outbox
 from app.schemas import EventCreate
+from conftest import ADMIN_TOKEN
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import func, inspect, select, text, update
-from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 PREFIX = "/api/v1"
-ADMIN_TOKEN = "test-admin-credential-with-32-characters"
 ADMIN = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
 PAYMENT = {"event_type": "payment.succeeded", "data": {"id": "PAY001", "amount": 100}}
-
-
-def migrate(connection: Connection) -> None:
-    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    config.attributes["connection"] = connection
-    command.upgrade(config, "head")
-
-
-@pytest_asyncio.fixture
-async def settings() -> AsyncIterator[Settings]:
-    """Use a fresh database with the real migration for every case."""
-    base = make_url(os.environ["DATABASE_URL"])
-    database = f"webhook_test_{uuid4().hex}"
-    control = create_async_engine(base, isolation_level="AUTOCOMMIT", poolclass=NullPool)
-    try:
-        async with control.connect() as connection:
-            await connection.execute(text(f'CREATE DATABASE "{database}"'))
-        url = base.set(database=database)
-        engine = create_async_engine(url)
-        try:
-            async with engine.connect() as connection:
-                await connection.run_sync(migrate)
-        finally:
-            await engine.dispose()
-        yield Settings(
-            database_url=url.render_as_string(hide_password=False),
-            redis_url=os.environ["REDIS_URL"],
-            admin_api_key=ADMIN_TOKEN,
-            health_timeout_seconds=0.4,
-        )
-    finally:
-        async with control.connect() as connection:
-            await connection.execute(text(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)'))
-        await control.dispose()
 
 
 @dataclass
@@ -149,7 +109,7 @@ async def test_migration_and_api_credentials(api: Harness) -> None:
             "delivery_attempts",
             "outbox",
         }
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0001"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0002"
 
     assert (await api.call("POST", "/producers", json={"name": "No admin"})).status_code == 401
     producer, headers, issued = await api.producer()

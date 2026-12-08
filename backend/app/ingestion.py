@@ -44,14 +44,11 @@ async def accept_event(
             if event.payload_hash != digest:
                 raise IdempotencyConflict
         else:
+            targets = matching_endpoints(producer_id, submitted.event_type).subquery()
             await session.execute(
                 insert(Delivery).from_select(
-                    ["producer_id", "event_id", "endpoint_id"],
-                    select(
-                        literal(producer_id),
-                        literal(event.id),
-                        matching_endpoints(producer_id, submitted.event_type).subquery().c.id,
-                    ),
+                    ["producer_id", "event_id", "endpoint_id", "destination_url"],
+                    select(literal(producer_id), literal(event.id), targets.c.id, targets.c.url),
                 )
             )
             await session.execute(

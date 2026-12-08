@@ -13,9 +13,9 @@ async def page[T](
     return (await session.scalars(query.limit(limit).offset(offset))).all()
 
 
-def matching_endpoints(producer_id: UUID, event_type: str) -> Select[tuple[UUID]]:
+def matching_endpoints(producer_id: UUID, event_type: str) -> Select[tuple[UUID, str]]:
     return (
-        select(Endpoint.id)
+        select(Endpoint.id, Endpoint.url)
         .join(
             Subscription,
             and_(Subscription.endpoint_id == Endpoint.id, Subscription.is_active.is_(True)),

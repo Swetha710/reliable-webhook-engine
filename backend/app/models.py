@@ -163,6 +163,12 @@ class Delivery(Record, Updated, Base):
             name="ck_deliveries_status",
         ),
         CheckConstraint("attempt_count >= 0", name="ck_deliveries_attempt_count"),
+        Index(
+            "ix_deliveries_recovery",
+            "next_recovery_at",
+            "id",
+            postgresql_where=text("status IN ('PENDING', 'PROCESSING')"),
+        ),
         Index("ix_deliveries_producer_created", "producer_id", "created_at", "id"),
         Index("ix_deliveries_producer_status", "producer_id", "status", "created_at", "id"),
         Index("ix_deliveries_producer_endpoint", "producer_id", "endpoint_id", "created_at", "id"),
@@ -183,6 +189,8 @@ class Delivery(Record, Updated, Base):
     producer_id: Mapped[UUID]
     event_id: Mapped[UUID]
     endpoint_id: Mapped[UUID]
+    destination_url: Mapped[str | None] = mapped_column(String(2048))
+    next_recovery_at: Mapped[datetime] = mapped_column(server_default=func.now())
     status: Mapped[str] = mapped_column(String(16), server_default=text("'PENDING'"))
     attempt_count: Mapped[int] = mapped_column(server_default=text("0"))
     next_attempt_at: Mapped[datetime | None] = mapped_column(server_default=func.now())
@@ -206,6 +214,7 @@ class Attempt(Record, Base):
 
     delivery_id: Mapped[UUID] = mapped_column(ForeignKey("delivery_jobs.id"))
     attempt_number: Mapped[int]
+    claim_token: Mapped[UUID | None]
     started_at: Mapped[datetime] = mapped_column(server_default=func.now())
     completed_at: Mapped[datetime | None]
     http_status_code: Mapped[int | None]
@@ -253,4 +262,5 @@ class Outbox(Record, Updated, Base):
     lease_expires_at: Mapped[datetime | None]
     claim_token: Mapped[UUID | None]
     published_at: Mapped[datetime | None]
+    stream_entry_id: Mapped[str | None] = mapped_column(String(64))
     last_error: Mapped[str | None] = mapped_column(String(1000))
