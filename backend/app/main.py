@@ -77,7 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.health_timeout = config.health_timeout_seconds
             yield
 
-    app = FastAPI(title="Reliable Webhook Engine", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Reliable Webhook Engine", version="0.3.0", lifespan=lifespan)
 
     install_error_handlers(app)
     app.add_middleware(EventBodyLimit)

@@ -19,7 +19,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
       - run: make install lint test
-      - run: docker compose --profile test config --quiet
+      - run: docker compose --profile test --profile delivery config --quiet
       - run: make integration
       - name: Smoke test the running API
         run: |

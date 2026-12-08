@@ -1,12 +1,20 @@
 name: reliable-webhook-engine
 
 x-backend-environment: &backend-environment
-  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:-webhook_dev}@postgres:5432/${POSTGRES_DB:-webhook}
+  DATABASE_URL: &database-url postgresql+asyncpg://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:-webhook_dev}@postgres:5432/${POSTGRES_DB:-webhook}
   REDIS_URL: redis://redis:6379/0
   ADMIN_API_KEY: ${ADMIN_API_KEY:-}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   DEVELOPMENT_ENDPOINT_HOSTS: '${DEVELOPMENT_ENDPOINT_HOSTS:-[]}'
   HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-2}
+
+x-delivery-environment: &delivery-environment
+  DATABASE_URL: *database-url
+  REDIS_URL: redis://redis:6379/0
+  HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-2}
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DELIVERY_STREAM: ${DELIVERY_STREAM:-webhooks:deliveries}
+  DELIVERY_GROUP: ${DELIVERY_GROUP:-webhook-workers}
 
 services:
   postgres:
@@ -56,6 +64,68 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready/ingestion', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  receiver:
+    profiles: ["delivery"]
+    build:
+      context: ./backend
+      target: runtime
+    command: ["python", "-m", "app.delivery.demo_receiver"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DELIVERY_DEMO_MODE: ${DELIVERY_DEMO_MODE:-false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9081/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  relay:
+    profiles: ["delivery"]
+    build:
+      context: ./backend
+      target: runtime
+    command: ["python", "-m", "app.delivery", "relay"]
+    environment: *delivery-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: on-failure
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.delivery.health", "/tmp/webhook-relay.health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    profiles: ["delivery"]
+    build:
+      context: ./backend
+      target: runtime
+    command: ["python", "-m", "app.delivery", "worker"]
+    environment:
+      <<: *delivery-environment
+      DELIVERY_DEMO_MODE: ${DELIVERY_DEMO_MODE:-false}
+      DELIVERY_DEMO_URLS: '${DELIVERY_DEMO_URLS:-[]}'
+      DELIVERY_CONCURRENCY: ${DELIVERY_CONCURRENCY:-8}
+    network_mode: "service:receiver"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      receiver:
+        condition: service_healthy
+    restart: on-failure
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.delivery.health", "/tmp/webhook-worker.health"]
       interval: 5s
       timeout: 3s
       retries: 10
