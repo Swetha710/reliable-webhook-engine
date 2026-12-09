@@ -109,8 +109,9 @@ async def test_migration_and_api_credentials(api: Harness) -> None:
             "delivery_attempts",
             "outbox",
             "delivery_replays",
+            "endpoint_signing_keys",
         }
-        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0003"
+        assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == "0004"
 
     assert (await api.call("POST", "/producers", json={"name": "No admin"})).status_code == 401
     producer, headers, issued = await api.producer()

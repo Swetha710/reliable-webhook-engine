@@ -44,7 +44,9 @@ async def force_due(rig: Rig, job) -> None:
 )
 async def test_delivery_sequences(rig: Rig, tmp_path, mode, expected, statuses):
     path = tmp_path / "demo.sqlite3"
-    async with loopback(create_receiver(path, lost_response_delay=0.3)) as base:
+    async with loopback(
+        create_receiver(path, lookup=rig.key_lookup(), lost_response_delay=0.3)
+    ) as base:
         url = f"{base}/sequence/{mode}"
         rig.config.delivery_demo_urls.add(url)
         job, _ = await rig.ingest(
@@ -70,7 +72,9 @@ async def test_retry_after_stale_notification_scheduler_race_and_redis_outage(
     rig: Rig,
     tmp_path,
 ):
-    async with loopback(create_receiver(tmp_path / "demo.sqlite3")) as base:
+    async with loopback(
+        create_receiver(tmp_path / "demo.sqlite3", lookup=rig.key_lookup())
+    ) as base:
         url = f"{base}/sequence/limited"
         rig.config.delivery_demo_urls.add(url)
         job, _ = await rig.ingest(url=url, initial_retry_delay_seconds=1)
@@ -134,7 +138,7 @@ async def test_replay_audit_isolation_idempotency_and_concurrent_conflict(rig: R
     from test_ingestion_api import Harness
 
     path = tmp_path / "demo.sqlite3"
-    async with loopback(create_receiver(path)) as base:
+    async with loopback(create_receiver(path, lookup=rig.key_lookup())) as base:
         target = f"{base}/sequence/repair"
         cfg = rig.config.model_copy(
             update={
@@ -151,8 +155,18 @@ async def test_replay_audit_isolation_idempotency_and_concurrent_conflict(rig: R
             api = Harness(app, client)
             _, headers, issued = await api.producer()
             _, outsider, _ = await api.producer("other")
-            endpoint = await api.endpoint(headers, url=target, max_attempts=2)
+            endpoint = await api.endpoint(
+                headers, url=target, max_attempts=2, rate_limit_per_second=10000
+            )
             await api.subscribe(headers, endpoint)
+            keys_url = f"/endpoints/{endpoint['id']}/signing-keys"
+            issued_key = await api.call("POST", keys_url, headers=headers)
+            assert issued_key.status_code == 201
+            assert (
+                await api.call(
+                    "POST", f"{keys_url}/{issued_key.json()['id']}/activate", headers=headers
+                )
+            ).status_code == 200
             receipt = (await api.publish(headers)).json()
             event_id = receipt["event_id"]
             jobs = await api.call("GET", f"/events/{event_id}/deliveries", headers=headers)

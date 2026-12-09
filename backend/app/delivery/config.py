@@ -26,10 +26,26 @@ class DeliverySettings(Settings):
     delivery_http_connect: Annotated[float, Field(gt=0, le=120)] = 2
     delivery_http_pool: Annotated[float, Field(gt=0, le=120)] = 1
 
+    delivery_rate_namespace: Annotated[str, Field(pattern=r"^[a-zA-Z0-9:_-]{1,80}$")] = (
+        "webhooks:rate"
+    )
+    delivery_producer_rate: Annotated[float, Field(ge=0.001, le=10000)] | None = None
+    delivery_producer_burst: Annotated[int, Field(ge=1, le=10000)] | None = None
+    delivery_global_rate: Annotated[float, Field(ge=0.001, le=10000)] | None = None
+    delivery_global_burst: Annotated[int, Field(ge=1, le=10000)] | None = None
+
     @model_validator(mode="after")
     def validate_delivery(self) -> "DeliverySettings":
         if self.delivery_http_deadline + self.delivery_lease_margin >= (
             self.delivery_processing_lease
         ):
             raise ValueError("HTTP deadline and completion margin must fit the processing lease")
+        if any(
+            (rate is None) != (burst is None)
+            for rate, burst in (
+                (self.delivery_producer_rate, self.delivery_producer_burst),
+                (self.delivery_global_rate, self.delivery_global_burst),
+            )
+        ):
+            raise ValueError("Optional rate and burst must be configured together")
         return self

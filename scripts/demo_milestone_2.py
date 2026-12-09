@@ -23,6 +23,12 @@ def verify(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+async def activate_demo_key(http: AsyncClient, endpoint_id: str, auth: dict) -> None:
+    keys = f"{API_PREFIX}/endpoints/{endpoint_id}/signing-keys"
+    issued = require(await http.post(keys, headers=auth), 201)
+    require(await http.post(f"{keys}/{issued['id']}/activate", headers=auth), 200)
+
+
 async def demo(base_url: str, admin_key: str, expect_redis_down: bool) -> None:
     async with AsyncClient(base_url=base_url, timeout=15) as client:
         require(await client.get("/ready/ingestion"), 200)

@@ -21,7 +21,7 @@ URL = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
 EVENT_TYPE_PATTERN = r"^[a-zA-Z][a-zA-Z0-9_-]*(\.[a-zA-Z0-9_-]+)*$"
 IDEMPOTENCY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 EventType = Annotated[str, StringConstraints(max_length=128, pattern=EVENT_TYPE_PATTERN)]
-Rate = Annotated[float, Field(gt=0, le=10000, allow_inf_nan=False, strict=True)]
+Rate = Annotated[float, Field(ge=0.001, le=10000, allow_inf_nan=False, strict=True)]
 Burst = Annotated[int, Field(ge=1, le=10000, strict=True)]
 RequestTimeout = Annotated[float, Field(gt=0, le=120, allow_inf_nan=False, strict=True)]
 Attempts = Annotated[int, Field(ge=1, le=20, strict=True)]
@@ -217,6 +217,8 @@ class EventView(Output):
 
 
 class DeliveryView(Output):
+    deferral_reason: str | None
+    rate_limit_deferrals: int
     retry_budget: int
     replay_generation: int
     generation_attempt_count: int
@@ -264,3 +266,21 @@ class ReplayView(Output):
     previous_attempt_count: int
     retry_budget: int
     publication_id: UUID
+
+
+class SigningKeyView(Output):
+    id: UUID
+    endpoint_id: UUID
+    version: int
+    is_current: bool
+    created_at: datetime
+    created_by: UUID
+    activated_at: datetime | None
+    activated_by: UUID | None
+    accept_until: datetime | None
+    revoked_at: datetime | None
+    revoked_by: UUID | None
+
+
+class IssuedSigningKey(SigningKeyView):
+    secret: str

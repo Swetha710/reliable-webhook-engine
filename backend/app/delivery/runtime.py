@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.delivery.config import DeliverySettings
 from app.delivery.dispatch import process_message
 from app.delivery.health import Health
+from app.delivery.outbound import DemoTransport
 from app.delivery.relay import recover_notifications, relay_once
 from app.delivery.scheduler import schedule_due
-from app.delivery.streams import Message, Queue
+from app.delivery.streams import Message, Queue, RedisStreams
 
 logger = logging.getLogger(__name__)
 ERRORS = (RedisError, SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
@@ -32,9 +33,12 @@ def make_http_client(config: DeliverySettings) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         trust_env=False,
         follow_redirects=False,
-        limits=httpx.Limits(
-            max_connections=config.delivery_concurrency,
-            max_keepalive_connections=config.delivery_concurrency,
+        transport=DemoTransport(
+            config,
+            httpx.Limits(
+                max_connections=config.delivery_concurrency,
+                max_keepalive_connections=config.delivery_concurrency,
+            ),
         ),
     )
 
@@ -67,7 +71,7 @@ async def run_relay(
 
 async def run_worker(
     sessions: SessionFactory,
-    queue: Queue,
+    queue: RedisStreams,
     identity: str,
     config: DeliverySettings,
     stop: asyncio.Event,

@@ -87,4 +87,5 @@ def replayable(reason: str | None) -> bool:
         "dns_resolution",
         "lease_expired",
         "dispatch_deadline",
+        "signing_key_unavailable",
     }

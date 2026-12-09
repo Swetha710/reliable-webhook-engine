@@ -3,6 +3,7 @@ name: reliable-webhook-engine
 x-backend-environment: &backend-environment
   DATABASE_URL: &database-url postgresql+asyncpg://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:-webhook_dev}@postgres:5432/${POSTGRES_DB:-webhook}
   REDIS_URL: redis://redis:6379/0
+  SIGNING_MASTER_KEY: ${SIGNING_MASTER_KEY:-}
   ADMIN_API_KEY: ${ADMIN_API_KEY:-}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   DELIVERY_DEMO_MODE: ${DELIVERY_DEMO_MODE:-false}
@@ -79,9 +80,16 @@ services:
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-production}
       DELIVERY_DEMO_MODE: ${DELIVERY_DEMO_MODE:-false}
+      DELIVERY_DEMO_URLS: '${DELIVERY_DEMO_URLS:-[]}'
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379/0
+      SIGNING_MASTER_KEY: ${SIGNING_MASTER_KEY:-}
       DEMO_RECEIVER_DB: /var/lib/webhook-demo/receiver.sqlite3
     volumes:
       - receiver-data:/var/lib/webhook-demo
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9081/health', timeout=2).close()"]
       interval: 3s
@@ -116,8 +124,14 @@ services:
     command: ["python", "-m", "app.delivery", "worker"]
     environment:
       <<: *delivery-environment
+      SIGNING_MASTER_KEY: ${SIGNING_MASTER_KEY:-}
       DELIVERY_DEMO_MODE: ${DELIVERY_DEMO_MODE:-false}
       DELIVERY_DEMO_URLS: '${DELIVERY_DEMO_URLS:-[]}'
+      DELIVERY_RATE_NAMESPACE: ${DELIVERY_RATE_NAMESPACE:-webhooks:rate}
+      DELIVERY_PRODUCER_RATE: ${DELIVERY_PRODUCER_RATE:-}
+      DELIVERY_PRODUCER_BURST: ${DELIVERY_PRODUCER_BURST:-}
+      DELIVERY_GLOBAL_RATE: ${DELIVERY_GLOBAL_RATE:-}
+      DELIVERY_GLOBAL_BURST: ${DELIVERY_GLOBAL_BURST:-}
       DELIVERY_CONCURRENCY: ${DELIVERY_CONCURRENCY:-8}
     network_mode: "service:receiver"
     depends_on:

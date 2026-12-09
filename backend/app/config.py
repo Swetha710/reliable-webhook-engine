@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     environment: str = "production"
     development_endpoint_hosts: set[str] = Field(default_factory=set)
 
+    signing_master_key: SecretStr | None = None
     delivery_demo_mode: bool = False
     delivery_demo_urls: set[str] = Field(default_factory=set)
 

@@ -50,6 +50,7 @@ async def background(role, settings, queue, urls, health: Path, concurrency: int
         "DATABASE_URL": str(settings.database_url),
         "REDIS_URL": str(settings.redis_url),
         "ENVIRONMENT": "test",
+        "SIGNING_MASTER_KEY": settings.signing_master_key.get_secret_value(),
         "DELIVERY_DEMO_MODE": "true",
         "DELIVERY_DEMO_URLS": json.dumps(sorted(urls)),
         "DELIVERY_STREAM": queue.stream,

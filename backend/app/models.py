@@ -194,6 +194,8 @@ class Delivery(Record, Updated, Base):
     retry_maximum: Mapped[int] = mapped_column(server_default=text("300"))
     replay_generation: Mapped[int] = mapped_column(server_default=text("0"))
     generation_attempt_count: Mapped[int] = mapped_column(server_default=text("0"))
+    deferral_reason: Mapped[str | None] = mapped_column(String(32))
+    rate_limit_deferrals: Mapped[int] = mapped_column(server_default=text("0"))
     dead_letter_at: Mapped[datetime | None]
     last_http_status: Mapped[int | None]
     last_attempt_id: Mapped[UUID | None]
@@ -294,3 +296,24 @@ class Replay(Record, Base):
     previous_attempt_count: Mapped[int]
     retry_budget: Mapped[int]
     publication_id: Mapped[UUID] = mapped_column(ForeignKey("outbox.id"))
+
+
+class SigningKey(Record, Base):
+    __tablename__ = "endpoint_signing_keys"
+    __table_args__ = (
+        UniqueConstraint("endpoint_id", "version", name="uq_signing_endpoint_version"),
+        Index(
+            "uq_signing_current", "endpoint_id", unique=True, postgresql_where=text("is_current")
+        ),
+    )
+
+    endpoint_id: Mapped[UUID] = mapped_column(ForeignKey("endpoints.id"))
+    version: Mapped[int]
+    encrypted_secret: Mapped[bytes]
+    created_by: Mapped[UUID] = mapped_column(ForeignKey("producer_credentials.id"))
+    activated_by: Mapped[UUID | None] = mapped_column(ForeignKey("producer_credentials.id"))
+    revoked_by: Mapped[UUID | None] = mapped_column(ForeignKey("producer_credentials.id"))
+    is_current: Mapped[bool] = mapped_column(server_default=text("false"))
+    activated_at: Mapped[datetime | None]
+    accept_until: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]

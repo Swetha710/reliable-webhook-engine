@@ -24,7 +24,7 @@ RECEIVER_LATENCY = 0.05
 @pytest.mark.parametrize(("workers", "concurrency"), [(1, 1), (1, 5), (3, 5)])
 async def test_benchmark(rig: Rig, tmp_path: Path, workers: int, concurrency: int) -> None:  # noqa: F811
     path = tmp_path / "benchmark.sqlite3"
-    app = create_receiver(path, latency=RECEIVER_LATENCY)
+    app = create_receiver(path, lookup=rig.key_lookup(), latency=RECEIVER_LATENCY)
     requests = Counter()
     active = peak = 0
 

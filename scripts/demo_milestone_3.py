@@ -6,7 +6,7 @@ import asyncio
 import os
 from uuid import uuid4
 
-from demo_milestone_2 import API_PREFIX, require, verify
+from demo_milestone_2 import API_PREFIX, activate_demo_key, require, verify
 from httpx import AsyncClient
 
 
@@ -41,6 +41,7 @@ async def demo(base_url: str, admin_key: str, receiver: str) -> None:
                 ),
                 201,
             )
+            await activate_demo_key(http, endpoint["id"], auth)
             targets[endpoint["id"]] = mode
             require(
                 await http.post(

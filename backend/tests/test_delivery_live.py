@@ -32,9 +32,22 @@ from app.delivery.relay import (
 from app.delivery.runtime import make_http_client, run_worker
 from app.delivery.streams import Message, RedisStreams, Reference
 from app.ingestion import accept_event
-from app.models import Attempt, Delivery, Endpoint, Outbox, Producer, Subscription
+from app.models import (
+    Attempt,
+    Credential,
+    Delivery,
+    Endpoint,
+    Outbox,
+    Producer,
+    SigningKey,
+    Subscription,
+)
 from app.schemas import EventCreate
+from app.signing import new_secret, vault
+from app.signing_keys import demo_lookup
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request, Response
+from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -104,7 +117,11 @@ class Rig:
     config: DeliverySettings
     receiver: Receiver
 
+    def key_lookup(self):
+        return demo_lookup(self.sessions, self.config.signing_master_key)
+
     async def ingest(self, mode: str = "webhook", **options) -> tuple[UUID, UUID]:
+        options.setdefault("rate_limit_per_second", 10000)
         url = options.pop("url", f"{self.receiver.base}/{mode}")
         async with self.sessions.begin() as session:
             producer = Producer(name="demo")
@@ -114,6 +131,25 @@ class Rig:
             session.add(endpoint)
             await session.flush()
             session.add(Subscription(endpoint_id=endpoint.id, event_type="demo.published"))
+            actor = Credential(
+                producer_id=producer.id, key_identifier=uuid4().hex, key_hash="0" * 64
+            )
+            session.add(actor)
+            await session.flush()
+            key_id = uuid4()
+            session.add(
+                SigningKey(
+                    id=key_id,
+                    endpoint_id=endpoint.id,
+                    version=1,
+                    is_current=True,
+                    activated_at=func.now(),
+                    created_by=actor.id,
+                    encrypted_secret=vault(
+                        self.config.signing_master_key, key_id, endpoint.id, new_secret()
+                    ),
+                )
+            )
         async with self.sessions() as session:
             receipt = await accept_event(
                 session,
@@ -170,6 +206,7 @@ async def rig(settings: Settings, receiver: Receiver) -> AsyncIterator[Rig]:
         database_url=settings.database_url,
         redis_url=settings.redis_url,
         environment="test",
+        signing_master_key=SecretStr(Fernet.generate_key().decode()),
         delivery_demo_mode=True,
         delivery_demo_urls={
             f"{receiver.base}/{mode}" for mode in ("webhook", "failure", "redirect", "slow", "gate")
@@ -597,7 +634,7 @@ async def test_worker_sigkill_after_receiver_commit_recovers_without_duplicate_e
 
     path = tmp_path / "receiver.sqlite3"
     calls = 0
-    app = create_receiver(path, lost_response_delay=4)
+    app = create_receiver(path, lookup=rig.key_lookup(), lost_response_delay=4)
 
     @app.middleware("http")
     async def count_requests(request, call_next):

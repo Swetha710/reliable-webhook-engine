@@ -1,16 +1,20 @@
 import asyncio
+import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
 from uuid import UUID, uuid4
 
 import httpx
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import Settings, valid_demo_url
+from app.config import Settings
 from app.delivery.config import DeliverySettings
+from app.delivery.limits import Bucket, acquire
+from app.delivery.outbound import allowed_destination
 from app.delivery.retry import (
     HORIZON,
     http_failure,
@@ -21,8 +25,10 @@ from app.delivery.retry import (
     retry_delay,
 )
 from app.delivery.scheduler import latest_generation
-from app.delivery.streams import Message, Queue, Reference
+from app.delivery.streams import Message, RedisStreams, Reference
 from app.models import Attempt, Delivery, DeliveryStatus, Endpoint, Event, Outbox
+from app.signing import signed_headers
+from app.signing_keys import current_key, unlocked_secret
 
 logger = logging.getLogger(__name__)
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -46,6 +52,10 @@ class Dispatch:
     url: str
     envelope: dict
     endpoint_timeout: float
+    key_id: UUID
+    producer_id: UUID
+    endpoint_id: UUID
+    secret: bytes = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,14 +154,87 @@ def rejection(job: Delivery, endpoint: Endpoint, config: Settings) -> str | None
         return "destination_snapshot_missing"
     if job.destination_url != endpoint.url:
         return "destination_changed"
-    if (
-        not config.delivery_demo_mode
-        or config.environment not in {"development", "test"}
-        or job.destination_url not in config.delivery_demo_urls
-        or not valid_demo_url(job.destination_url)
-    ):
+    if not allowed_destination(config, job.destination_url):
         return "destination_not_allowed"
     return None
+
+
+async def preflight(
+    sessions: SessionFactory,
+    claim: Claim,
+    config: DeliverySettings,
+) -> list[Bucket] | Disposition:
+    async with sessions.begin() as session:
+        job = await session.get(Delivery, claim.delivery_id, with_for_update=True)
+        now = await session.scalar(select(func.clock_timestamp()))
+        if (
+            job is None
+            or job.status != DeliveryStatus.PROCESSING
+            or job.claim_token != claim.token
+            or job.lease_expires_at is None
+            or job.lease_expires_at <= now
+        ):
+            return Disposition.WAIT
+        endpoint = await session.get(Endpoint, job.endpoint_id, with_for_update={"read": True})
+        error = rejection(job, endpoint, config)
+        if error:
+            terminal(job, error, now)
+            return Disposition.ACK
+        prefix = config.delivery_rate_namespace
+        try:
+            buckets = [
+                Bucket(
+                    f"{prefix}:endpoint:{job.producer_id}:{endpoint.id}",
+                    endpoint.rate_limit_per_second,
+                    endpoint.burst_capacity,
+                )
+            ]
+        except ValueError:
+            terminal(job, "invalid_rate_configuration", now)
+            return Disposition.ACK
+        if config.delivery_producer_rate is not None and config.delivery_producer_burst is not None:
+            buckets.append(
+                Bucket(
+                    f"{prefix}:producer:{job.producer_id}",
+                    config.delivery_producer_rate,
+                    config.delivery_producer_burst,
+                )
+            )
+        if config.delivery_global_rate is not None and config.delivery_global_burst is not None:
+            buckets.append(
+                Bucket(
+                    f"{prefix}:global", config.delivery_global_rate, config.delivery_global_burst
+                )
+            )
+        return buckets
+
+
+async def defer_rate_limit(
+    sessions: SessionFactory,
+    claim: Claim,
+    seconds: float,
+    reason: str,
+) -> bool:
+    async with sessions.begin() as session:
+        job = await session.get(Delivery, claim.delivery_id, with_for_update=True)
+        now = await session.scalar(select(func.clock_timestamp()))
+        if (
+            job is None
+            or job.status != DeliveryStatus.PROCESSING
+            or job.claim_token != claim.token
+            or job.lease_expires_at is None
+            or job.lease_expires_at <= now
+        ):
+            return False
+        job.status = DeliveryStatus.RETRY_SCHEDULED
+        job.next_attempt_at = now + timedelta(seconds=seconds)
+        job.deferral_reason = reason
+        job.rate_limit_deferrals += 1
+        release_claim(job)
+    logger.info(
+        "send_deferred delivery_id=%s reason=%s delay=%s", claim.delivery_id, reason, seconds
+    )
+    return True
 
 
 async def start_attempt(
@@ -182,7 +265,13 @@ async def start_attempt(
         )
         if started is not None:
             return Disposition.WAIT
+        key = await current_key(session, endpoint.id)
+        secret = unlocked_secret(config.signing_master_key, key) if key else None
+        if not secret:
+            terminal(job, "signing_key_unavailable", now)
+            return Disposition.ACK
         event = await session.get(Event, job.event_id)
+        job.deferral_reason = None
         job.lease_expires_at = now + timedelta(seconds=config.delivery_processing_lease)
         job.attempt_count += 1
         job.generation_attempt_count += 1
@@ -206,6 +295,10 @@ async def start_attempt(
                 "data": event.payload,
             },
             endpoint.request_timeout_seconds,
+            key.id,
+            job.producer_id,
+            endpoint.id,
+            secret,
         )
 
 
@@ -302,12 +395,7 @@ async def send_http(
             error_code="dispatch_deadline",
             message="Dispatch budget expired before sending",
         )
-    if (
-        not config.delivery_demo_mode
-        or config.environment not in {"development", "test"}
-        or not valid_demo_url(dispatch.url)
-        or dispatch.url not in config.delivery_demo_urls
-    ):
+    if not allowed_destination(config, dispatch.url):
         return Outcome(
             "INTERRUPTED",
             None,
@@ -322,20 +410,29 @@ async def send_http(
         connect=min(seconds, config.delivery_http_connect),
         pool=min(seconds, config.delivery_http_pool),
     )
+    body = json.dumps(dispatch.envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    headers = signed_headers(
+        dispatch.secret,
+        (
+            dispatch.event_id,
+            claim.delivery_id,
+            dispatch.attempt_id,
+            dispatch.key_id,
+            dispatch.producer_id,
+            dispatch.endpoint_id,
+        ),
+        body,
+    )
     try:
         async with (
             asyncio.timeout(seconds),
             client.stream(
                 "POST",
                 dispatch.url,
-                json=dispatch.envelope,
+                content=body,
                 timeout=timeouts,
                 follow_redirects=False,
-                headers={
-                    "X-Webhook-Event-Id": str(dispatch.event_id),
-                    "X-Webhook-Delivery-Id": str(claim.delivery_id),
-                    "X-Webhook-Attempt-Id": str(dispatch.attempt_id),
-                },
+                headers=headers,
             ) as response,
         ):
             status = response.status_code
@@ -366,7 +463,7 @@ async def send_http(
 
 async def process_message(
     sessions: SessionFactory,
-    queue: Queue,
+    queue: RedisStreams,
     client: httpx.AsyncClient,
     worker_id: str,
     config: DeliverySettings,
@@ -382,6 +479,21 @@ async def process_message(
     claim = await claim_delivery(sessions, reference, worker_id, config.delivery_processing_lease)
     if isinstance(claim, Disposition):
         if claim is Disposition.ACK:
+            await queue.acknowledge(message.entry_id)
+        return
+
+    buckets = await preflight(sessions, claim, config)
+    if isinstance(buckets, Disposition):
+        if buckets is Disposition.ACK:
+            await queue.acknowledge(message.entry_id)
+        return
+    reason = "rate_limited"
+    try:
+        delay = await acquire(queue.client, buckets)
+    except RedisError:
+        delay, reason = 1.0, "limiter_unavailable"
+    if delay:
+        if await defer_rate_limit(sessions, claim, delay, reason):
             await queue.acknowledge(message.entry_id)
         return
 
