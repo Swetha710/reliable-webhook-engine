@@ -40,3 +40,9 @@
 - **Retry** is an automatic continuation with the remaining attempt budget. The worker writes a future timestamp and releases its claim. [Retry policy](../backend/app/delivery/retry.py)
 - **Durable scheduling** converts due PostgreSQL rows into outbox publications in one transaction. [Scheduler](../backend/app/delivery/scheduler.py)
 - **Replay** is an audited operator decision with a fresh generation and the same logical IDs. It preserves lifetime attempt history. [Replay API](../backend/app/api/deliveries.py)
+
+## Signing and traffic control
+
+- Hashing stores a verifier for producer credentials. Encryption lets trusted workers recover a signing secret. HMAC proves a holder of that secret produced the authenticated bytes. Integrity and authenticity leave payload confidentiality to the transport. [Signing](security.md)
+- Authentication establishes producer identity. Authorization limits that producer to its own endpoint keys and jobs. A replay attack repeats a captured request. Manual replay authorizes a new attempt and leaves audit history. [Signing and rotation](security.md)
+- A semaphore bounds concurrent work. A token bucket allows an accumulated burst but limits sustained starts. Lua makes the decision and debit indivisible in Redis. Fail-closed defers sends when shared state is unavailable, while fail-open would allow unregulated sends. [Rate limits](rate-limiting.md)

@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-Milestones 1 through 4 are implemented. Obtain explicit approval before starting Milestone 5. Keep business-independent engine code under `backend/` and place payment demo components under `demo/` once implemented.
+Milestones 1 through 5 are implemented for the restricted loopback scope. Obtain explicit approval before starting Milestone 6. Keep business-independent engine code under `backend/` and place payment demo components under `demo/` once implemented.
 
 | Milestone | Scope | Exit evidence |
 | --- | --- | --- |
@@ -8,14 +8,14 @@ Milestones 1 through 4 are implemented. Obtain explicit approval before starting
 | 2. Durable ingestion ✓ | Alembic schema, producer credentials, endpoints, subscriptions, idempotent ingestion and transactional outbox | Concurrent replays, transaction rollback, tenancy isolation and ingestion during Redis outages |
 | 3. Queue and workers ✓ | Stream adapter, relay claims, consumer groups, bounded async HTTP, leases and acknowledgments | Relay and worker restarts, duplicate delivery references, stale claim fencing |
 | 4. Failure recovery ✓ | Retry policies and jitter, durable scheduler, dead-letter inspection, replay audit and broader failure injection | Retry timing, exhausted attempts, replay races and recovery after stream loss |
-| 5. Security and traffic control | HMAC, authenticated receiver delivery, SSRF defense, distributed token bucket and backpressure | Signature rejection, exact body verification, guarded connection tests and shared limits |
+| 5. Security and traffic control ✓ (demo scope) | HMAC, authenticated receiver delivery, SSRF defense, distributed token bucket and backpressure | Signature rejection, exact body verification, guarded connection tests and shared limits |
 | 6. Payment demo | MockBank ledger, PayFlow intents and local outbox, reconciliation, ShopKart consumer | Restart after bank success, reconciliation without recharging, and idempotent order confirmation |
 | 7. Dashboard and observability | Real-data React dashboard, management APIs, timelines, replay, demo controls, structured logs and Prometheus metrics | Playwright flows covering registration, delivery, retry, dead letter, replay and metrics |
 | 8. Engineering validation | Load scripts, one- versus multi-worker benchmarks, failure validation, security review, ER diagram, learning guide and cleanup | Reproducible measurements with environment and parameters, final CI and validation report |
 
 ## Handoff
 
-Milestone 5 adds signing and verification, destination validation at connection time, and distributed rate limiting. Keep HTTP demo-only until the outbound security review and safeguards are complete. Preserve the existing tenant checks, durable retry schedules and replay history.
+Milestone 6 adds payment reconciliation. Preserve the signed delivery and Redis fail-closed path. External HTTPS delivery remains gated on verified DNS pinning or trusted egress enforcement.
 
 ## Verification record
 
@@ -30,3 +30,5 @@ Milestone 3 reran the untouched 64-test baseline and passed the expanded 104-tes
 The Milestone 3 completion audit added a durable demo receiver ledger, verified deduplication after a real worker SIGKILL, tested slow receiver isolation and transaction release, and ran three controlled native benchmark configurations. Ruff and all 109 regression tests passed, along with all three benchmark cases. [Requirement matrix and measurements](milestone-3-audit.md)
 
 Milestone 4 reran all 109 baseline tests and passed all 145 expanded regression cases on native PostgreSQL 16.9, Redis 7.4.9, and Python 3.12.11. Ruff passed and Alembic reported no model drift at revision `0003`. The live demo recorded 503/503/200, terminal 400, 429/200 after Retry-After, three 503s at exhaustion, and successful replay with 400/200 in the original delivery history. During an actual Redis shutdown and relay restart, PostgreSQL committed generation 1 for the due retry. The worker delivered it after Redis restarted. The integration tests also exercised concurrent scheduling, injected rollback and stale notifications. Docker and hosted CI were outside this native verification run.
+
+Milestone 5 reran all 145 baseline tests and passed all 167 final tests on native PostgreSQL 16.9, Redis 7.4.9 and Python 3.12.11. The prior and new benchmark harnesses each passed three configurations. Ruff passed. Alembic applied revision `0004` to populated data with no schema drift. The live HTTP demo preserved retry and replay behavior under signing. During a real Redis stop, a durable deferral matured to a new outbox row with zero HTTP attempts and delivered after Redis restarted. The restrictive shared-bucket case completed 60 deliveries at 19.35 per second with zero duplicate effects. External DNS pinning and TLS handshake verification remain outside the enabled outbound path. Docker execution and hosted CI were outside this verification run. [Security](security.md) · [Benchmark](rate-limiting.md)

@@ -64,3 +64,7 @@ The live automated suite uses disposable PostgreSQL databases, test-specific Red
 ## Milestone 4 retry demo
 
 With the delivery profile running and the existing admin key exported, run `python3.12 scripts/demo_milestone_4.py`. The script verifies transient and permanent statuses, Retry-After, exhaustion and replay against the API. For the outage demonstration, run it with `--outage`, stop Redis after the script prints `RETRY_SCHEDULED`, and restart Redis after the five-second retry becomes due. The delivery should finish using a new outbox generation. For scheduler races, rollback and stale messages, run `python -m pytest tests/test_retry_live.py -q` against disposable PostgreSQL and Redis.
+
+## Milestone 5 signing and rate-limit demo
+
+Install development dependencies, generate and retain a Fernet master key as shown in the README, then run `make delivery-up` and `python3.12 scripts/demo_milestone_5.py`. Stop Redis after `DEFERRED` to exercise the durable recovery path, then restart Redis before the demo times out. For tampering, key rotation, revocation, destination denial and limiter contention, run `python -m pytest tests/test_signing.py tests/test_security_live.py -q` from `backend/` with disposable PostgreSQL and Redis. Run `python -m pytest -s tests/benchmark_rate_limit.py` for the controlled benchmark.

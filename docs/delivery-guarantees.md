@@ -66,3 +66,5 @@ Dead-letter eligibility is recorded by terminal reason. Observed HTTP failures a
 Replay requires a key scoped to the delivery. Repeating the key returns the original audit even after the job succeeds. Concurrent requests with different keys serialize on the job row and conflicting states return 409. The audit records the credential UUID, never the raw credential, plus the previous reason, count, budget, and publication. [Replay API](../backend/app/api/deliveries.py)
 
 An HTTP success can precede a crash that prevents database finalization. A later owner can send the same event again. Consumer deduplication uses the stable event ID and must commit with the business effect. Neither scheduling retries nor replay provides exactly-once HTTP delivery.
+
+A limiter denial uses the same durable scheduler without completing or starting an HTTP attempt. Workers record a separate deferral reason and counter. HMAC authenticates each actual send, while the receiver's atomic business-effect ledger still handles duplicate delivery. [Rate limiting](rate-limiting.md) · [Signing](security.md)

@@ -1,6 +1,6 @@
 # Architecture
 
-Milestone 4 runs the API-to-worker path through PostgreSQL and Redis Streams. The dashboard, signing, and distributed limiter in the platform diagram describe later work. Current outbound HTTP is restricted to allowlisted loopback demo receivers.
+Milestone 5 runs the API-to-worker path through PostgreSQL and Redis Streams. The dashboard in the platform diagram describes later work. Current outbound HTTP is restricted to allowlisted loopback demo receivers.
 
 ```mermaid
 flowchart LR
@@ -81,8 +81,9 @@ sequenceDiagram
   R->>D: Persist stream ID with current token
   W->>Q: XREADGROUP or XAUTOCLAIM
   W->>D: Claim delivery and commit
-  W->>D: Validate destination and commit started attempt
-  W->>H: Send HTTP within deadline
+  W->>Q: Acquire atomic rate-limit permissions
+  W->>D: Revalidate destination and commit started attempt
+  W->>H: Send signed HTTP within deadline
   H-->>W: HTTP status
   W->>D: Commit final attempt plus delivery state
   W->>Q: XACK
@@ -96,9 +97,9 @@ The relay reclaims expired publication leases. Workers reclaim idle Redis pendin
 
 The worker persists retry times using capped exponential backoff with full jitter. Valid Retry-After on 429 and 503 sets a floor up to 24 hours. Scheduling runs before Redis work in the relay and uses a PostgreSQL transaction with skip-locked claims. Concurrent replay requests serialize on the job row. Replay grants a fresh copy of the original retry budget. [Delivery guarantees](delivery-guarantees.md)
 
-Acquire per-endpoint and optional platform tokens atomically using Redis server time, with a configured sustained rate and burst capacity. A permit denial or limiter outage defers work and consumes no HTTP attempt. Rate limits bound starts over time, concurrency limits bound in-flight work, backoff spaces failures, and backpressure limits demand on saturated parts of the system.
+The worker acquires endpoint and optional producer or global tokens atomically using Redis server time. A permit denial or limiter outage defers work and consumes no HTTP attempt. Rate limits bound starts over time, concurrency limits bound in-flight work, backoff spaces failures, and backpressure limits demand on saturated parts of the system.
 
-Sign each request using HMAC-SHA256 over the timestamp and exact body bytes. Bind signed event identity to the body, verify it at the receiver, and deduplicate receipt with a durable unique constraint in the business transaction. Store signing secrets encrypted with externally managed key material. Validate destination URLs, pin the checked DNS addresses through connection establishment, preserve TLS hostname verification, disable redirects and environment proxies, and keep local receiver exceptions explicit and development-only.
+The worker signs each request using HMAC-SHA256 over the timestamp, identities and exact body bytes. Bind signed event identity to the body, verify it at the receiver, and deduplicate receipt with a durable unique constraint in the business transaction. Signing secrets use authenticated encryption with a configured master key. Dispatch and transport both enforce the literal loopback allowlist, with redirects and environment proxies disabled. Verified DNS pinning or independent egress enforcement is required before enabling external delivery. [Security boundary](security.md)
 
 ## Assumptions and limits
 

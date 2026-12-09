@@ -59,3 +59,19 @@ sequenceDiagram
 ## Retry and replay failures
 
 A future retry survives worker and relay restarts because the attempt and timestamp have already committed. Duplicate Redis messages cannot advance this timestamp. A database failure while scheduling rolls back both the job transition and outbox insert. Scheduler instances compete for due rows through row locks and a unique outbox generation. If Redis is unavailable, the relay leaves the outbox retryable and publishes it after Redis recovers. [Retry outage and replay diagrams](delivery-guarantees.md)
+
+## Limiter unavailable
+
+```mermaid
+sequenceDiagram
+  participant W as Worker
+  participant R as Redis
+  participant P as PostgreSQL
+  W--xR: Atomic token acquisition unavailable
+  W->>P: Commit limiter deferral without starting attempt
+  Note over P: Due work retains a durable outbox path
+  W->>R: Acquire after Redis returns
+  W->>P: Commit started signed attempt
+```
+
+Even if acknowledgment fails during the outage, the old notification is redundant once the PostgreSQL deferral commits. An unsigned endpoint or unreadable signing key cannot send. [Security and rotation](security.md)

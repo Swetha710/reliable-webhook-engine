@@ -47,3 +47,5 @@ Endpoint deactivation excludes future jobs and blocks new dispatches to existing
 Revision `0003` adds retry policy snapshots, generation-local counts and dead-letter metadata to jobs. Attempts store replay generation, failure classification and the decided UTC retry timestamp. Delivery rows keep the latest attempt ID and HTTP status, when available. Legacy dead-letter timestamps use the previous row update timestamp. The existing due-work index covers scheduled retries.
 
 `delivery_replays` references the original delivery, credential and outbox publication. Unique constraints scope keys and replay generations to the delivery. This migration is forward-only to preserve retry and replay audit history.
+
+Revision `0004` adds encrypted endpoint signing keys with per-endpoint version uniqueness, a partial unique current-key index, and credential references for provisioning, activation and revocation. Existing endpoints start unsigned. Delivery rows store limiter deferral reason and count separately from HTTP attempts.

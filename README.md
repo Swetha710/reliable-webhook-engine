@@ -2,7 +2,7 @@
 
 An open-source project for accepting business events and delivering them asynchronously to configured receivers despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. The current demo uses simulated payment events and requires no financial services.
 
-**Milestone 4 adds durable retries, dead letters, and audited replay for controlled loopback receivers.** The ingest API commits events, matching delivery jobs and outbox rows in PostgreSQL. An independent relay publishes references to Redis Streams, where independent workers claim delivery jobs, send HTTP requests and commit attempt history. [Architecture](docs/architecture.md) · [Roadmap](docs/implementation-roadmap.md)
+**Milestone 5 signs demo deliveries and enforces shared Redis rate limits.** The ingest API commits events, matching delivery jobs and outbox rows in PostgreSQL. An independent relay publishes references to Redis Streams, where independent workers claim delivery jobs, send HTTP requests and commit attempt history. [Architecture](docs/architecture.md) · [Roadmap](docs/implementation-roadmap.md)
 
 ```mermaid
 flowchart LR
@@ -79,13 +79,14 @@ Registration validates URL structure. Actual dispatch requires explicit developm
 Keep the same admin key used by the API and start the opt-in delivery profile. Compose launches the relay, worker and demo receiver as separate processes. The receiver and worker share a container network namespace so the receiver can bind only to loopback.
 
 ```sh
-make delivery-up
 make install
-python3.12 scripts/demo_milestone_4.py
+export SIGNING_MASTER_KEY="$(python3.12 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+make delivery-up
+python3.12 scripts/demo_milestone_5.py
 docker compose --profile delivery ps
 ```
 
-The demo exercises transient and permanent failures, Retry-After, retry exhaustion, and manual replay. Producers can inspect `GET /api/v1/deliveries/dead-letter` and request an eligible replay with `POST /api/v1/deliveries/{id}/replay` and an `Idempotency-Key` header. The existing attempt history and logical identifiers survive replay. [Delivery lifecycle](docs/delivery.md) · [Delivery guarantees](docs/delivery-guarantees.md)
+Keep the same master key across restarts and store it outside Git. The demo stages and activates an endpoint key, sends two signed events, and verifies a durable rate-limit deferral before both complete. External HTTPS delivery remains disabled. [Signing and rotation](docs/security.md) · [Rate limits and benchmark](docs/rate-limiting.md) · [Retry and replay](docs/delivery-guarantees.md)
 
 ## Verify
 
@@ -95,6 +96,6 @@ make integration         # Real PostgreSQL and Redis in Compose
 python3.12 scripts/demo_milestone_2.py
 ```
 
-Open [interactive OpenAPI](http://127.0.0.1:8000/docs) for all request models and filters. See the [database design](docs/database-design.md), [failure scenarios](docs/failure-scenarios.md), and [learning guide](docs/learning-guide.md). The Milestone 3 audit records the controlled local delivery benchmark.
+Open [interactive OpenAPI](http://127.0.0.1:8000/docs) for all request models and filters. See the [database design](docs/database-design.md), [failure scenarios](docs/failure-scenarios.md), and [learning guide](docs/learning-guide.md). The [rate-limit benchmark](docs/rate-limiting.md) records current controlled local measurements.
 
 Released under the [MIT License](LICENSE).
