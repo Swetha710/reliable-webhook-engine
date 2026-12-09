@@ -57,3 +57,11 @@ Local containers share stream and group settings. For standalone processes, set 
 Background processes write a local heartbeat with readiness, dependency failure or stop state. Compose polls it with `python -m app.delivery.health /tmp/webhook-worker.health` and the equivalent relay path. For multiple native processes of the same role, assign distinct paths using `--health-file`. A healthy heartbeat verifies recent process and dependency progress. It does not measure receiver availability or queue lag. Increase the probe's `--max-age` and Compose shutdown grace when deliberately increasing the maximum I/O or processing time.
 
 [Stream adapter](../backend/app/delivery/streams.py) · [Relay and reconciliation](../backend/app/delivery/relay.py) · [Dispatch](../backend/app/delivery/dispatch.py) · [Process lifecycle](../backend/app/delivery/runtime.py)
+
+## Demo receiver idempotency
+
+The demo receiver checks that the envelope event ID agrees with the event ID header. In one SQLite transaction it inserts that ID into a primary-key ledger and applies the simulated effect only if the insert wins. A failing effect rolls back both writes. The Compose demo stores the ledger in the `receiver-data` volume. For a native receiver, `DEMO_RECEIVER_DB` controls the file path. The ledger is local to that receiver and models effects stored in the same database transaction. External effects would require their own idempotency mechanism.
+
+The allowlisted `/lost-response` route commits before delaying the first response. A repeat returns promptly with no second effect. A worker killed after the commit can resend when its lease expires. A worker that stays alive and records a timeout follows the current terminal-failure policy. [Audit and measurements](milestone-3-audit.md)
+
+Bounded concurrency limits simultaneous work and connection use. A rate limiter constrains request starts over a time window. A fast receiver can see a high request rate even when concurrency stays below its cap. Milestone 3 uses the concurrency bound, with distributed rate limiting planned separately.
