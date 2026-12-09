@@ -55,3 +55,7 @@ sequenceDiagram
 | Redis loses the stream | The group can be initialized again. The reconciler adds a generation for eligible PostgreSQL jobs whose previous notification is missing. |
 
 [Full delivery and acknowledgment semantics](delivery.md)
+
+## Retry and replay failures
+
+A future retry survives worker and relay restarts because the attempt and timestamp have already committed. Duplicate Redis messages cannot advance this timestamp. A database failure while scheduling rolls back both the job transition and outbox insert. Scheduler instances compete for due rows through row locks and a unique outbox generation. If Redis is unavailable, the relay leaves the outbox retryable and publishes it after Redis recovers. [Retry outage and replay diagrams](delivery-guarantees.md)

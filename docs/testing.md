@@ -60,3 +60,7 @@ docker compose start redis
 ```
 
 The live automated suite uses disposable PostgreSQL databases, test-specific Redis keys, and real ephemeral loopback HTTP listeners. It tests crash boundaries by stopping the operation at the relevant commit point and expiring the corresponding lease. It also deletes isolated Redis streams, injects a PostgreSQL completion failure, and checks duplicate suppression, stale ownership fencing, timeout, redirect, connection loss, destination edits and graceful worker drain. [Integration suite](../backend/tests/test_delivery_live.py)
+
+## Milestone 4 retry demo
+
+With the delivery profile running and the existing admin key exported, run `python3.12 scripts/demo_milestone_4.py`. The script verifies transient and permanent statuses, Retry-After, exhaustion and replay against the API. For the outage demonstration, run it with `--outage`, stop Redis after the script prints `RETRY_SCHEDULED`, and restart Redis after the five-second retry becomes due. The delivery should finish using a new outbox generation. For scheduler races, rollback and stale messages, run `python -m pytest tests/test_retry_live.py -q` against disposable PostgreSQL and Redis.

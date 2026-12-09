@@ -2,7 +2,7 @@
 
 An open-source project for accepting business events and delivering them asynchronously to configured receivers despite receiver outages, duplicate notifications, and process crashes. The engine is domain-agnostic. The current demo uses simulated payment events and requires no financial services.
 
-**Milestone 3 adds asynchronous delivery to controlled loopback receivers.** The ingest API commits events, matching delivery jobs and outbox rows in PostgreSQL. An independent relay publishes references to Redis Streams, where independent workers claim delivery jobs, send HTTP requests and commit attempt history. [Architecture](docs/architecture.md) · [Roadmap](docs/implementation-roadmap.md)
+**Milestone 4 adds durable retries, dead letters, and audited replay for controlled loopback receivers.** The ingest API commits events, matching delivery jobs and outbox rows in PostgreSQL. An independent relay publishes references to Redis Streams, where independent workers claim delivery jobs, send HTTP requests and commit attempt history. [Architecture](docs/architecture.md) · [Roadmap](docs/implementation-roadmap.md)
 
 ```mermaid
 flowchart LR
@@ -81,11 +81,11 @@ Keep the same admin key used by the API and start the opt-in delivery profile. C
 ```sh
 make delivery-up
 make install
-python3.12 scripts/demo_milestone_3.py
+python3.12 scripts/demo_milestone_4.py
 docker compose --profile delivery ps
 ```
 
-The script checks that the successful delivery has one durable HTTP 204 attempt and that the failing delivery has one durable HTTP 503 attempt in `DEAD_LETTER`. Milestone 3 terminates observed HTTP failures. Expired attempts with unknown outcomes can be reclaimed within the attempt budget. The full retry policy and manual replay are planned. [Delivery lifecycle, settings and limits](docs/delivery.md)
+The demo exercises transient and permanent failures, Retry-After, retry exhaustion, and manual replay. Producers can inspect `GET /api/v1/deliveries/dead-letter` and request an eligible replay with `POST /api/v1/deliveries/{id}/replay` and an `Idempotency-Key` header. The existing attempt history and logical identifiers survive replay. [Delivery lifecycle](docs/delivery.md) · [Delivery guarantees](docs/delivery-guarantees.md)
 
 ## Verify
 
@@ -95,6 +95,6 @@ make integration         # Real PostgreSQL and Redis in Compose
 python3.12 scripts/demo_milestone_2.py
 ```
 
-Open [interactive OpenAPI](http://127.0.0.1:8000/docs) for all request models and filters. See the [database design](docs/database-design.md), [failure scenarios](docs/failure-scenarios.md), and [learning guide](docs/learning-guide.md). No performance benchmarks have been run.
+Open [interactive OpenAPI](http://127.0.0.1:8000/docs) for all request models and filters. See the [database design](docs/database-design.md), [failure scenarios](docs/failure-scenarios.md), and [learning guide](docs/learning-guide.md). The Milestone 3 audit records the controlled local delivery benchmark.
 
 Released under the [MIT License](LICENSE).

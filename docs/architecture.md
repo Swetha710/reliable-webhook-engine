@@ -1,6 +1,6 @@
 # Architecture
 
-Milestone 3 runs the API-to-worker path through PostgreSQL and Redis Streams. The scheduler, dashboard, signing, and distributed limiter in the platform diagram describe later work. Current outbound HTTP is restricted to allowlisted loopback demo receivers.
+Milestone 4 runs the API-to-worker path through PostgreSQL and Redis Streams. The dashboard, signing, and distributed limiter in the platform diagram describe later work. Current outbound HTTP is restricted to allowlisted loopback demo receivers.
 
 ```mermaid
 flowchart LR
@@ -92,9 +92,9 @@ Redis may hand an entry to a worker immediately after XADD, while the relay is s
 
 The relay reclaims expired publication leases. Workers reclaim idle Redis pending entries, then acquire PostgreSQL ownership before sending. A separate reconciliation pass in the relay probes aged publications for eligible jobs and generates a replacement when the broker's original entry has no effective processing path. See [delivery semantics](delivery.md) and [failure scenarios](failure-scenarios.md).
 
-## Planned retry, outbound security, and traffic control
+## Retry, outbound security, and traffic control
 
-Use persisted retry times and capped exponential backoff with full jitter. For retryable 429 responses, use a valid Retry-After value as a minimum delay subject to a documented operational limit. Permanent or exhausted failures become dead letters. Concurrent replay requests serialize on the job row. Replay grants a fresh retry budget and preserves the original event identity.
+The worker persists retry times using capped exponential backoff with full jitter. Valid Retry-After on 429 and 503 sets a floor up to 24 hours. Scheduling runs before Redis work in the relay and uses a PostgreSQL transaction with skip-locked claims. Concurrent replay requests serialize on the job row. Replay grants a fresh copy of the original retry budget. [Delivery guarantees](delivery-guarantees.md)
 
 Acquire per-endpoint and optional platform tokens atomically using Redis server time, with a configured sustained rate and burst capacity. A permit denial or limiter outage defers work and consumes no HTTP attempt. Rate limits bound starts over time, concurrency limits bound in-flight work, backoff spaces failures, and backpressure limits demand on saturated parts of the system.
 
@@ -115,6 +115,7 @@ All resource routes are under `/api/v1`. Lists return `items`, `limit` and `offs
 | `POST/GET /endpoints`, `GET/PATCH /endpoints/{endpoint_id}` | Producer bearer. List by `is_active`. |
 | `POST/GET /endpoints/{endpoint_id}/subscriptions`, `DELETE /endpoints/{endpoint_id}/subscriptions/{subscription_id}` | Producer bearer. List by `event_type` and `is_active`. Create an inactive rule or delete and recreate a rule to change its activation. |
 | `POST/GET /events`, `GET /events/{event_id}`, `GET /events/{event_id}/deliveries` | Producer bearer. Filter events by `event_type` and nested jobs by `status`. Publication requires `Idempotency-Key`. |
+| `GET /deliveries/dead-letter`, `POST /deliveries/{delivery_id}/replay`, `GET /deliveries/{delivery_id}/replays` | Producer bearer. Replay requires `Idempotency-Key`. Dead-letter listing filters by endpoint, event type, failure reason, lower inclusive and upper exclusive dead-letter dates, and replay eligibility. |
 | `GET /deliveries`, `GET /deliveries/{delivery_id}`, `GET /deliveries/{delivery_id}/attempts` | Producer bearer. Filter jobs by `status`, `endpoint_id` or `event_id`. |
 
 The key header accepts 1–128 ASCII characters, beginning with an alphanumeric character and continuing with alphanumerics or dots, underscores, colons and hyphens. Resource errors use `{"error":{"code":"...","message":"..."}}`. Authentication failures use 401 with a Bearer challenge, valid keys for inactive producers receive 403, and foreign resource IDs receive the same 404 as missing IDs. Invalid inputs return 422, and an oversized event request body returns 413. Authentication is checked at the request boundary. Revocation or producer deactivation applies to subsequent authentications and does not cancel an already authenticated in-flight request.

@@ -34,3 +34,9 @@
 - What is the difference between Redis pending ownership and PostgreSQL delivery ownership?
 - Which crash window creates two HTTP sends even with correct claim token checks?
 - How can a reconciliation pass distinguish an unread notification from a missing one?
+
+## Retry and replay
+
+- **Retry** is an automatic continuation with the remaining attempt budget. The worker writes a future timestamp and releases its claim. [Retry policy](../backend/app/delivery/retry.py)
+- **Durable scheduling** converts due PostgreSQL rows into outbox publications in one transaction. [Scheduler](../backend/app/delivery/scheduler.py)
+- **Replay** is an audited operator decision with a fresh generation and the same logical IDs. It preserves lifetime attempt history. [Replay API](../backend/app/api/deliveries.py)

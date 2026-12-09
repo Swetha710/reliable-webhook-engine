@@ -43,3 +43,7 @@ Revision `0002` adds the immutable-API routing snapshot `delivery_jobs.destinati
 Endpoint deactivation excludes future jobs and blocks new dispatches to existing jobs while disabled. URL changes cause a mismatch with older snapshots. The next worker to handle these jobs records a terminal disposition without an HTTP attempt. The dispatch decision is ordered against endpoint edits inside the attempt-start transaction. Already-authorized HTTP requests may finish. [Delivery policy](delivery.md)
 
 [SQLAlchemy model definitions](../backend/app/models.py) · [Revision 0001](../backend/migrations/versions/0001_durable_event_ingestion_schema.py) · [Revision 0002](../backend/migrations/versions/0002_delivery_dispatch.py)
+
+Revision `0003` adds retry policy snapshots, generation-local counts and dead-letter metadata to jobs. Attempts store replay generation, failure classification and the decided UTC retry timestamp. Delivery rows keep the latest attempt ID and HTTP status, when available. Legacy dead-letter timestamps use the previous row update timestamp. The existing due-work index covers scheduled retries.
+
+`delivery_replays` references the original delivery, credential and outbox publication. Unique constraints scope keys and replay generations to the delivery. This migration is forward-only to preserve retry and replay audit history.

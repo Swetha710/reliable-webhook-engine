@@ -1,13 +1,13 @@
 # Implementation roadmap
 
-Milestones 1 through 3 are implemented. Obtain explicit approval before starting Milestone 4. Keep business-independent engine code under `backend/` and place payment demo components under `demo/` once implemented.
+Milestones 1 through 4 are implemented. Obtain explicit approval before starting Milestone 5. Keep business-independent engine code under `backend/` and place payment demo components under `demo/` once implemented.
 
 | Milestone | Scope | Exit evidence |
 | --- | --- | --- |
 | 1. Foundation ✓ | Architecture proposal, assumptions, decisions, FastAPI, PostgreSQL and Redis clients, Compose, health probes, lint, tests and CI definition | Lint, unit tests, live dependencies, Compose smoke check and local commit where supported |
 | 2. Durable ingestion ✓ | Alembic schema, producer credentials, endpoints, subscriptions, idempotent ingestion and transactional outbox | Concurrent replays, transaction rollback, tenancy isolation and ingestion during Redis outages |
 | 3. Queue and workers ✓ | Stream adapter, relay claims, consumer groups, bounded async HTTP, leases and acknowledgments | Relay and worker restarts, duplicate delivery references, stale claim fencing |
-| 4. Failure recovery | Retry policies and jitter, durable scheduler, dead-letter inspection, replay audit and broader failure injection | Retry timing, exhausted attempts, replay races and recovery after stream loss |
+| 4. Failure recovery ✓ | Retry policies and jitter, durable scheduler, dead-letter inspection, replay audit and broader failure injection | Retry timing, exhausted attempts, replay races and recovery after stream loss |
 | 5. Security and traffic control | HMAC, authenticated receiver delivery, SSRF defense, distributed token bucket and backpressure | Signature rejection, exact body verification, guarded connection tests and shared limits |
 | 6. Payment demo | MockBank ledger, PayFlow intents and local outbox, reconciliation, ShopKart consumer | Restart after bank success, reconciliation without recharging, and idempotent order confirmation |
 | 7. Dashboard and observability | Real-data React dashboard, management APIs, timelines, replay, demo controls, structured logs and Prometheus metrics | Playwright flows covering registration, delivery, retry, dead letter, replay and metrics |
@@ -15,7 +15,7 @@ Milestones 1 through 3 are implemented. Obtain explicit approval before starting
 
 ## Handoff
 
-Milestone 4 expands the fixed failure disposition into a configurable retry scheduler and adds auditable manual replay. Build on the leases, attempt history and publication generations now in place. Preserve the Redis-independent ingestion path and the exact demo destination boundary. Keep arbitrary external HTTP disabled until full outbound security and signing are implemented. Apply later schema changes through new Alembic revisions.
+Milestone 5 adds signing and verification, destination validation at connection time, and distributed rate limiting. Keep HTTP demo-only until the outbound security review and safeguards are complete. Preserve the existing tenant checks, durable retry schedules and replay history.
 
 ## Verification record
 
@@ -28,3 +28,5 @@ Compose v2.36.2 validated the default and test profiles. This host has no Docker
 Milestone 3 reran the untouched 64-test baseline and passed the expanded 104-test suite on the same Python, PostgreSQL and Redis versions. The expanded suite includes 62 unit and 42 integration tests. Alembic upgraded a populated revision `0001` database to `0002` with the old job and outbox intact and an unset historical URL. Alembic reported no model drift. Native API, relay, worker and receiver processes produced one 204 success and one 503 dead letter with one recorded attempt each. The stopped-Redis run accepted the event, kept ingestion ready and completed both jobs after Redis restarted. Redis reported zero pending entries after both demos. The worker handled SIGTERM and marked its heartbeat stopped. Compose configuration validation covered the delivery profile. Container execution remains unverified locally because Docker Engine is unavailable.
 
 The Milestone 3 completion audit added a durable demo receiver ledger, verified deduplication after a real worker SIGKILL, tested slow receiver isolation and transaction release, and ran three controlled native benchmark configurations. Ruff and all 109 regression tests passed, along with all three benchmark cases. [Requirement matrix and measurements](milestone-3-audit.md)
+
+Milestone 4 reran all 109 baseline tests and passed all 145 expanded regression cases on native PostgreSQL 16.9, Redis 7.4.9, and Python 3.12.11. Ruff passed and Alembic reported no model drift at revision `0003`. The live demo recorded 503/503/200, terminal 400, 429/200 after Retry-After, three 503s at exhaustion, and successful replay with 400/200 in the original delivery history. During an actual Redis shutdown and relay restart, PostgreSQL committed generation 1 for the due retry. The worker delivered it after Redis restarted. The integration tests also exercised concurrent scheduling, injected rollback and stale notifications. Docker and hosted CI were outside this native verification run.
