@@ -536,3 +536,148 @@ async def test_connection_failure_has_no_http_status(rig: Rig) -> None:
     )
     assert (await rig.job(job_id)).status == "DEAD_LETTER"
     assert await rig.queue.pending_count() == 0
+
+
+async def test_slow_receiver_does_not_block_unrelated_delivery(rig: Rig, tmp_path: Path) -> None:
+    slow, _ = await rig.ingest("gate")
+    fast, _ = await rig.ingest()
+    await rig.relay()
+    stop = asyncio.Event()
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(
+            run_worker(
+                rig.sessions,
+                rig.queue,
+                "worker",
+                rig.config,
+                stop,
+                Health(tmp_path / "health"),
+            )
+        )
+        try:
+            async with asyncio.timeout(1.3):
+                for _ in range(120):
+                    if (await rig.job(fast)).status == "DELIVERED":
+                        break
+                    await asyncio.sleep(0.01)
+            assert (await rig.job(fast)).status == "DELIVERED"
+            assert (await rig.job(slow)).status == "PROCESSING"
+            async with rig.sessions.begin() as session:
+                # Both rows were touched before HTTP. A lingering transaction would lock them.
+                for model, pk in [(Delivery, slow), (Endpoint, (await rig.job(slow)).endpoint_id)]:
+                    assert await session.get(model, pk, with_for_update={"nowait": True})
+        finally:
+            stop.set()
+            rig.receiver.release.set()
+    assert (await rig.job(slow)).status == "DELIVERED"
+
+
+async def test_approved_delivery_ignores_environment_proxy(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    job, _ = await rig.ingest()
+    await rig.relay()
+    (message,) = await rig.read()
+    await rig.process(message)
+    assert (await rig.job(job)).status == "DELIVERED"
+    assert len(rig.receiver.hits) == 1
+
+
+async def test_worker_sigkill_after_receiver_commit_recovers_without_duplicate_effect(
+    rig: Rig,
+    tmp_path: Path,
+) -> None:
+    from app.delivery.demo_receiver import create_receiver
+    from audit_support import background, ledger_counts, loopback
+
+    path = tmp_path / "receiver.sqlite3"
+    calls = 0
+    app = create_receiver(path, lost_response_delay=4)
+
+    @app.middleware("http")
+    async def count_requests(request, call_next):
+        nonlocal calls
+        if request.method == "POST":
+            calls += 1
+        return await call_next(request)
+
+    async with loopback(app) as base:
+        target = f"{base}/lost-response"
+        job, _ = await rig.ingest(url=target)
+        urls = {target}
+        async with background("worker", rig.config, rig.queue, urls, tmp_path / "first") as worker:
+            await rig.relay()
+            for _ in range(300):
+                if ledger_counts(path) == (1, 1, 0):
+                    break
+                await asyncio.sleep(0.005)
+            assert ledger_counts(path) == (1, 1, 0)
+            assert (await rig.job(job)).status == "PROCESSING"
+            (attempt,) = await rig.attempts(job)
+            assert attempt.completed_at is None
+            worker.kill()
+            assert await worker.wait() == -9
+        async with background("worker", rig.config, rig.queue, urls, tmp_path / "second"):
+            for _ in range(600):
+                if (await rig.job(job)).status == "DELIVERED":
+                    break
+                await asyncio.sleep(0.01)
+            assert (await rig.job(job)).status == "DELIVERED"
+        assert calls == 2
+        assert ledger_counts(path) == (1, 1, 0)
+        assert [attempt.outcome for attempt in await rig.attempts(job)] == ["UNKNOWN", "SUCCEEDED"]
+        assert await rig.queue.pending_count() == 0
+
+
+async def test_receiver_effect_failure_rolls_back_dedup_key(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from app.delivery.demo_receiver import initialize, record_effect
+    from audit_support import ledger_counts
+
+    path = tmp_path / "receiver.sqlite3"
+    event = uuid4()
+    initialize(path)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("""
+            CREATE TRIGGER fail_effect BEFORE INSERT ON business_effects
+            BEGIN SELECT RAISE(ABORT, 'effect failed'); END;
+        """)
+        with pytest.raises(sqlite3.IntegrityError):
+            await asyncio.to_thread(record_effect, path, event)
+        assert ledger_counts(path) == (0, 0, 0)
+        db.execute("DROP TRIGGER fail_effect")
+    assert await asyncio.to_thread(record_effect, path, event)
+    assert not await asyncio.to_thread(record_effect, path, event)
+    assert ledger_counts(path) == (1, 1, 0)
+
+
+async def test_relay_releases_database_lock_before_xadd(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await rig.ingest()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    publish = rig.queue.publish
+
+    async def delayed_publish(reference: Reference) -> str:
+        entered.set()
+        await release.wait()
+        return await publish(reference)
+
+    monkeypatch.setattr(rig.queue, "publish", delayed_publish)
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(rig.relay())
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            async with rig.sessions.begin() as session:
+                row = await session.scalar(select(Outbox).with_for_update(nowait=True))
+                assert row.publication_status == "PROCESSING"
+        finally:
+            release.set()
+    async with rig.sessions() as session:
+        assert await session.scalar(select(Outbox.publication_status)) == "PUBLISHED"

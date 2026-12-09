@@ -15,6 +15,7 @@ USER webhook
 CMD ["python", "-m", "pytest", "-p", "no:cacheprovider", "-m", "integration"]
 
 FROM base AS runtime
+RUN install -d -o webhook -g webhook /var/lib/webhook-demo
 RUN pip install --no-cache-dir .
 USER webhook
 EXPOSE 8000

@@ -1,39 +1,95 @@
-"""Controlled loopback receiver used only for delivery demonstrations."""
+"""Controlled loopback receiver with a local, durable business-effect ledger."""
 
 import asyncio
 import os
+import sqlite3
+from contextlib import asynccontextmanager, closing
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
 
 import uvicorn
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-
-@app.get("/health", status_code=204)
-async def health() -> Response:
-    return Response(status_code=204)
+from pydantic import BaseModel
 
 
-@app.post("/webhook", status_code=204)
-async def receive() -> Response:
-    return Response(status_code=204)
+class Envelope(BaseModel):
+    id: UUID
 
 
-@app.post("/failure", status_code=503)
-async def fail() -> Response:
-    return Response(status_code=503)
+def initialize(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS processed_events (event_id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS business_effects (
+                id INTEGER PRIMARY KEY,
+                event_id TEXT NOT NULL REFERENCES processed_events(event_id)
+            );
+        """)
 
 
-@app.post("/redirect", status_code=307)
-async def redirect() -> RedirectResponse:
-    return RedirectResponse("/webhook", status_code=307)
+def record_effect(path: Path, event_id: UUID) -> bool:
+    """Commit the idempotency key and the simulated business effect together."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA foreign_keys=ON")
+        inserted = db.execute(
+            "INSERT INTO processed_events VALUES (?) ON CONFLICT DO NOTHING", (str(event_id),)
+        ).rowcount
+        if inserted:
+            db.execute("INSERT INTO business_effects(event_id) VALUES (?)", (str(event_id),))
+    return bool(inserted)
 
 
-@app.post("/slow", status_code=204)
-async def slow_response() -> Response:
-    await asyncio.sleep(5)
-    return Response(status_code=204)
+def create_receiver(path: Path, *, latency: float = 0, lost_response_delay: float = 5) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await asyncio.to_thread(initialize, path)
+        yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    @app.get("/health", status_code=204)
+    async def health() -> Response:
+        return Response(status_code=204)
+
+    @app.post("/webhook", status_code=204)
+    @app.post("/slow", status_code=204)
+    async def receive(
+        envelope: Envelope,
+        x_webhook_event_id: Annotated[UUID, Header()],
+        request: Request,
+    ) -> Response:
+        if envelope.id != x_webhook_event_id:
+            raise HTTPException(422, "Event identity mismatch")
+        if latency:
+            await asyncio.sleep(latency)
+        await asyncio.to_thread(record_effect, path, envelope.id)
+        if request.url.path == "/slow":
+            await asyncio.sleep(lost_response_delay)
+        return Response(status_code=204)
+
+    @app.post("/lost-response", status_code=204)
+    async def lost_response(
+        envelope: Envelope, x_webhook_event_id: Annotated[UUID, Header()]
+    ) -> Response:
+        if envelope.id != x_webhook_event_id:
+            raise HTTPException(422, "Event identity mismatch")
+        applied = await asyncio.to_thread(record_effect, path, envelope.id)
+        if applied:
+            await asyncio.sleep(lost_response_delay)
+        return Response(status_code=204)
+
+    @app.post("/failure", status_code=503)
+    async def fail() -> Response:
+        return Response(status_code=503)
+
+    @app.post("/redirect", status_code=307)
+    async def redirect() -> RedirectResponse:
+        return RedirectResponse("/webhook", status_code=307)
+
+    return app
 
 
 def main() -> None:
@@ -41,7 +97,8 @@ def main() -> None:
         raise SystemExit("Demo receiver requires development or test environment")
     if os.getenv("DELIVERY_DEMO_MODE") != "true":
         raise SystemExit("Demo receiver requires DELIVERY_DEMO_MODE=true")
-    uvicorn.run(app, host="127.0.0.1", port=9081, access_log=False)
+    path = Path(os.getenv("DEMO_RECEIVER_DB", "demo-receiver.sqlite3"))
+    uvicorn.run(create_receiver(path), host="127.0.0.1", port=9081, access_log=False)
 
 
 if __name__ == "__main__":
