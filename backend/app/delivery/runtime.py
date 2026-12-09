@@ -12,6 +12,7 @@ from app.delivery.config import DeliverySettings
 from app.delivery.dispatch import process_message
 from app.delivery.health import Health
 from app.delivery.relay import recover_notifications, relay_once
+from app.delivery.scheduler import schedule_due
 from app.delivery.streams import Message, Queue
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ async def run_relay(
     recover_at = 0.0
     while not stop.is_set():
         try:
+            await schedule_due(sessions, config.delivery_recovery_batch_size)
             publication_ok = await relay_once(sessions, queue, identity, config)
             if publication_ok:
                 if loop.time() >= recover_at:

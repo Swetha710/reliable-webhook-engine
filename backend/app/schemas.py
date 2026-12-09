@@ -217,6 +217,13 @@ class EventView(Output):
 
 
 class DeliveryView(Output):
+    retry_budget: int
+    replay_generation: int
+    generation_attempt_count: int
+    dead_letter_at: datetime | None
+    last_http_status: int | None
+    last_attempt_id: UUID | None
+    replay_eligible: bool
     id: UUID
     producer_id: UUID
     event_id: UUID
@@ -231,6 +238,9 @@ class DeliveryView(Output):
 
 
 class AttemptView(Output):
+    replay_generation: int
+    retry_at: datetime | None
+    failure_classification: str | None
     id: UUID
     delivery_id: UUID
     attempt_number: int
@@ -242,3 +252,15 @@ class AttemptView(Output):
     error_code: str | None
     sanitized_error_message: str | None
     retry_decision: str | None
+
+
+class ReplayView(Output):
+    id: UUID
+    delivery_id: UUID
+    replay_generation: int
+    requested_by: UUID
+    created_at: datetime
+    previous_failure_reason: str
+    previous_attempt_count: int
+    retry_budget: int
+    publication_id: UUID

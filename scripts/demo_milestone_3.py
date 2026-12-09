@@ -37,7 +37,7 @@ async def demo(base_url: str, admin_key: str, receiver: str) -> None:
                 await http.post(
                     f"{API_PREFIX}/endpoints",
                     headers=auth,
-                    json={"name": mode, "url": f"{receiver}/{mode}"},
+                    json={"name": mode, "url": f"{receiver}/{mode}", "max_attempts": 1},
                 ),
                 201,
             )

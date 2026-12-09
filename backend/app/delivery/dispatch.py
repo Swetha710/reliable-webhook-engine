@@ -9,7 +9,18 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.delivery.config import DeliverySettings, valid_demo_url
+from app.config import Settings, valid_demo_url
+from app.delivery.config import DeliverySettings
+from app.delivery.retry import (
+    HORIZON,
+    http_failure,
+    network_failure,
+    remaining_budget,
+    replayable,
+    retry_after,
+    retry_delay,
+)
+from app.delivery.scheduler import latest_generation
 from app.delivery.streams import Message, Queue, Reference
 from app.models import Attempt, Delivery, DeliveryStatus, Endpoint, Event, Outbox
 
@@ -44,16 +55,24 @@ class Outcome:
     status_code: int | None = None
     error_code: str | None = None
     message: str | None = None
+    retryable: bool = False
+    retry_after_header: str | None = None
 
 
-def terminal(job: Delivery, error: str | None) -> None:
-    job.status = DeliveryStatus.DEAD_LETTER if error else DeliveryStatus.DELIVERED
-    job.last_error = error
-    job.next_attempt_at = None
+def release_claim(job: Delivery) -> None:
     job.claimed_by = None
     job.claimed_at = None
     job.lease_expires_at = None
     job.claim_token = None
+
+
+def terminal(job: Delivery, error: str | None, now) -> None:
+    job.status = DeliveryStatus.DEAD_LETTER if error else DeliveryStatus.DELIVERED
+    job.last_error = error
+    job.next_attempt_at = None
+    job.dead_letter_at = now if error else None
+    job.replay_eligible = replayable(error)
+    release_claim(job)
 
 
 async def claim_delivery(
@@ -72,6 +91,11 @@ async def claim_delivery(
         job = await session.get(Delivery, reference.delivery_id, with_for_update=True)
         if job is None or job.status in {DeliveryStatus.DELIVERED, DeliveryStatus.DEAD_LETTER}:
             return Disposition.ACK
+        if (
+            job.status == DeliveryStatus.RETRY_SCHEDULED
+            or reference.generation != await latest_generation(session, job.id)
+        ):
+            return Disposition.ACK
         now = await session.scalar(select(func.clock_timestamp()))
         if job.status == DeliveryStatus.PROCESSING and (
             job.lease_expires_at is None or job.lease_expires_at <= now
@@ -89,12 +113,12 @@ async def claim_delivery(
                 previous.outcome = "UNKNOWN"
                 previous.error_code = "lease_expired"
                 previous.sanitized_error_message = "Worker ownership expired before completion"
-                maximum = await session.scalar(
-                    select(Endpoint.max_attempts).where(Endpoint.id == job.endpoint_id)
-                )
-                if job.attempt_count >= maximum:
+                previous.failure_classification = "uncertain"
+                job.last_attempt_id = previous.id
+                job.last_http_status = None
+                if not remaining_budget(job.retry_budget, job.generation_attempt_count):
                     previous.retry_decision = "DEAD_LETTER"
-                    terminal(job, "attempt_budget_exhausted")
+                    terminal(job, "attempt_budget_exhausted", now)
                     return Disposition.ACK
                 previous.retry_decision = "RECLAIM"
         elif not (
@@ -113,7 +137,7 @@ async def claim_delivery(
         return Claim(job.id, token)
 
 
-def rejection(job: Delivery, endpoint: Endpoint, config: DeliverySettings) -> str | None:
+def rejection(job: Delivery, endpoint: Endpoint, config: Settings) -> str | None:
     if not endpoint.is_active:
         return "endpoint_inactive"
     if job.destination_url is None:
@@ -127,8 +151,6 @@ def rejection(job: Delivery, endpoint: Endpoint, config: DeliverySettings) -> st
         or not valid_demo_url(job.destination_url)
     ):
         return "destination_not_allowed"
-    if job.attempt_count >= endpoint.max_attempts:
-        return "attempt_budget_exhausted"
     return None
 
 
@@ -145,8 +167,10 @@ async def start_attempt(
         if job.lease_expires_at is None or job.lease_expires_at <= now:
             return Disposition.WAIT
         error = rejection(job, endpoint, config)
+        if error is None and not remaining_budget(job.retry_budget, job.generation_attempt_count):
+            error = "attempt_budget_exhausted"
         if error:
-            terminal(job, error)
+            terminal(job, error, now)
             return Disposition.ACK
 
         started = await session.scalar(
@@ -161,10 +185,12 @@ async def start_attempt(
         event = await session.get(Event, job.event_id)
         job.lease_expires_at = now + timedelta(seconds=config.delivery_processing_lease)
         job.attempt_count += 1
+        job.generation_attempt_count += 1
         attempt = Attempt(
             id=uuid4(),
             delivery_id=job.id,
             attempt_number=job.attempt_count,
+            replay_generation=job.replay_generation,
             claim_token=claim.token,
             started_at=now,
         )
@@ -211,10 +237,54 @@ async def finish_attempt(
         attempt.outcome = result.outcome
         attempt.error_code = result.error_code
         attempt.sanitized_error_message = result.message
-        attempt.retry_decision = "NONE" if result.outcome == "SUCCEEDED" else "DEAD_LETTER"
-        terminal(job, result.error_code)
+        job.last_attempt_id = attempt.id
+        job.last_http_status = result.status_code
+        remaining = remaining_budget(job.retry_budget, job.generation_attempt_count)
+        delay = None
         if result.outcome == "SUCCEEDED":
+            attempt.retry_decision = "NONE"
+            terminal(job, None, now)
             job.delivered_at = now
+        else:
+            attempt.failure_classification = "transient" if result.retryable else "permanent"
+            minimum = retry_after(result.retry_after_header, now)
+            if result.retryable and remaining and minimum <= HORIZON:
+                delay = retry_delay(
+                    job.generation_attempt_count,
+                    job.retry_initial,
+                    job.retry_maximum,
+                    minimum,
+                )
+                attempt.retry_decision = "RETRY_SCHEDULED"
+                attempt.retry_at = now + timedelta(seconds=delay)
+                job.status = DeliveryStatus.RETRY_SCHEDULED
+                job.next_attempt_at = attempt.retry_at
+                job.last_error = result.error_code
+                release_claim(job)
+            else:
+                reason = result.error_code
+                if result.retryable:
+                    reason = (
+                        "retry_after_horizon" if minimum > HORIZON else "attempt_budget_exhausted"
+                    )
+                attempt.retry_decision = "DEAD_LETTER"
+                terminal(job, reason, now)
+        log_data = (
+            job.id,
+            attempt.attempt_number,
+            job.replay_generation,
+            attempt.failure_classification,
+            attempt.retry_decision,
+            remaining,
+            attempt.retry_at,
+            delay,
+            job.last_error if job.status == DeliveryStatus.DEAD_LETTER else None,
+        )
+    logger.info(
+        "delivery_outcome delivery_id=%s attempt=%s replay_generation=%s failure_class=%s "
+        "decision=%s remaining=%s retry_at=%s retry_delay=%s dead_letter_reason=%s",
+        *log_data,
+    )
     return True
 
 
@@ -269,29 +339,28 @@ async def send_http(
             ) as response,
         ):
             status = response.status_code
-    except (TimeoutError, httpx.TimeoutException):
+            header = response.headers.get("Retry-After") if status in {429, 503} else None
+    except (TimeoutError, httpx.RequestError, httpx.InvalidURL) as exc:
+        failure = network_failure(exc)
         return Outcome(
             "FAILED",
             int((loop.time() - started) * 1000),
-            error_code="http_timeout",
-            message="HTTP delivery timed out",
-        )
-    except httpx.RequestError:
-        return Outcome(
-            "FAILED",
-            int((loop.time() - started) * 1000),
-            error_code="http_transport",
-            message="HTTP transport failed",
+            error_code=failure.code,
+            message=failure.message,
+            retryable=failure.retryable,
         )
     elapsed = int((loop.time() - started) * 1000)
-    if 200 <= status < 300:
+    failure = http_failure(status)
+    if failure is None:
         return Outcome("SUCCEEDED", elapsed, status)
     return Outcome(
         "FAILED",
         elapsed,
         status if 100 <= status <= 599 else None,
-        "http_status",
-        "Receiver did not return HTTP 2xx",
+        failure.code,
+        failure.message,
+        failure.retryable,
+        header,
     )
 
 

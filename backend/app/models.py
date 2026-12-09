@@ -189,6 +189,15 @@ class Delivery(Record, Updated, Base):
     producer_id: Mapped[UUID]
     event_id: Mapped[UUID]
     endpoint_id: Mapped[UUID]
+    retry_budget: Mapped[int] = mapped_column(server_default=text("5"))
+    retry_initial: Mapped[int] = mapped_column(server_default=text("2"))
+    retry_maximum: Mapped[int] = mapped_column(server_default=text("300"))
+    replay_generation: Mapped[int] = mapped_column(server_default=text("0"))
+    generation_attempt_count: Mapped[int] = mapped_column(server_default=text("0"))
+    dead_letter_at: Mapped[datetime | None]
+    last_http_status: Mapped[int | None]
+    last_attempt_id: Mapped[UUID | None]
+    replay_eligible: Mapped[bool] = mapped_column(server_default=text("false"))
     destination_url: Mapped[str | None] = mapped_column(String(2048))
     next_recovery_at: Mapped[datetime] = mapped_column(server_default=func.now())
     status: Mapped[str] = mapped_column(String(16), server_default=text("'PENDING'"))
@@ -213,6 +222,9 @@ class Attempt(Record, Base):
     )
 
     delivery_id: Mapped[UUID] = mapped_column(ForeignKey("delivery_jobs.id"))
+    replay_generation: Mapped[int] = mapped_column(server_default=text("0"))
+    retry_at: Mapped[datetime | None]
+    failure_classification: Mapped[str | None] = mapped_column(String(16))
     attempt_number: Mapped[int]
     claim_token: Mapped[UUID | None]
     started_at: Mapped[datetime] = mapped_column(server_default=func.now())
@@ -264,3 +276,21 @@ class Outbox(Record, Updated, Base):
     published_at: Mapped[datetime | None]
     stream_entry_id: Mapped[str | None] = mapped_column(String(64))
     last_error: Mapped[str | None] = mapped_column(String(1000))
+
+
+class Replay(Record, Base):
+    __tablename__ = "delivery_replays"
+    __table_args__ = (
+        UniqueConstraint("delivery_id", "replay_generation", name="uq_replay_generation"),
+        UniqueConstraint("delivery_id", "idempotency_key", name="uq_replay_key"),
+    )
+
+    delivery_id: Mapped[UUID] = mapped_column(ForeignKey("delivery_jobs.id"))
+    replay_generation: Mapped[int]
+    requested_by: Mapped[UUID] = mapped_column(ForeignKey("producer_credentials.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    previous_failure_reason: Mapped[str] = mapped_column(String(1000))
+    previous_attempt_count: Mapped[int]
+    retry_budget: Mapped[int]
+    publication_id: Mapped[UUID] = mapped_column(ForeignKey("outbox.id"))

@@ -68,6 +68,7 @@ async def require_producer(
             raise invalid
         if not producer_active:
             raise APIError(403, "producer_inactive", "Producer is inactive")
+        request.state.credential_id = credential.id
         return credential.producer_id
 
 

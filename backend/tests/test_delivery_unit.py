@@ -1,7 +1,8 @@
 from uuid import uuid4
 
 import pytest
-from app.delivery.config import DeliverySettings, valid_demo_url
+from app.config import valid_demo_url
+from app.delivery.config import DeliverySettings
 from app.delivery.streams import Reference
 from pydantic import ValidationError
 

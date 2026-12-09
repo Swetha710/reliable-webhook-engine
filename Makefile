@@ -19,7 +19,7 @@ up:
 
 delivery-up:
 	ENVIRONMENT=development DEVELOPMENT_ENDPOINT_HOSTS='["127.0.0.1"]' \
-	DELIVERY_DEMO_MODE=true DELIVERY_DEMO_URLS='["http://127.0.0.1:9081/webhook","http://127.0.0.1:9081/failure","http://127.0.0.1:9081/redirect","http://127.0.0.1:9081/slow","http://127.0.0.1:9081/lost-response"]' \
+	DELIVERY_DEMO_MODE=true DELIVERY_DEMO_URLS='["http://127.0.0.1:9081/webhook","http://127.0.0.1:9081/failure","http://127.0.0.1:9081/redirect","http://127.0.0.1:9081/slow","http://127.0.0.1:9081/lost-response","http://127.0.0.1:9081/sequence/transient","http://127.0.0.1:9081/sequence/limited","http://127.0.0.1:9081/sequence/permanent","http://127.0.0.1:9081/sequence/exhaust","http://127.0.0.1:9081/sequence/repair","http://127.0.0.1:9081/sequence/timeout","http://127.0.0.1:9081/sequence/outage"]' \
 	docker compose --profile delivery up --build --wait
 
 down:

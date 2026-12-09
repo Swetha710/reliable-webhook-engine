@@ -463,7 +463,9 @@ async def test_destination_changes_and_unapproved_urls_never_send(
 async def test_http_failures_are_terminal_and_redirect_is_not_followed(
     rig: Rig, mode: str, status: int | None, error: str
 ) -> None:
-    job_id, _ = await rig.ingest(mode, request_timeout_seconds=0.1 if mode == "slow" else 1)
+    job_id, _ = await rig.ingest(
+        mode, max_attempts=1, request_timeout_seconds=0.1 if mode == "slow" else 1
+    )
     await rig.relay()
     (message,) = await rig.read()
     await rig.process(message)
@@ -524,7 +526,7 @@ async def test_connection_failure_has_no_http_status(rig: Rig) -> None:
     async with await asyncio.start_server(disconnect, "127.0.0.1", 0) as server:
         url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/webhook"
         rig.config.delivery_demo_urls.add(url)
-        job_id, _ = await rig.ingest(url=url)
+        job_id, _ = await rig.ingest(url=url, max_attempts=1)
         await rig.relay()
         (message,) = await rig.read()
         await rig.process(message)

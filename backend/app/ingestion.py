@@ -47,8 +47,24 @@ async def accept_event(
             targets = matching_endpoints(producer_id, submitted.event_type).subquery()
             await session.execute(
                 insert(Delivery).from_select(
-                    ["producer_id", "event_id", "endpoint_id", "destination_url"],
-                    select(literal(producer_id), literal(event.id), targets.c.id, targets.c.url),
+                    [
+                        "producer_id",
+                        "event_id",
+                        "endpoint_id",
+                        "destination_url",
+                        "retry_budget",
+                        "retry_initial",
+                        "retry_maximum",
+                    ],
+                    select(
+                        literal(producer_id),
+                        literal(event.id),
+                        targets.c.id,
+                        targets.c.url,
+                        targets.c.max_attempts,
+                        targets.c.initial_retry_delay_seconds,
+                        targets.c.max_retry_delay_seconds,
+                    ),
                 )
             )
             await session.execute(
